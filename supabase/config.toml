@@ -17,3 +17,6 @@ verify_jwt = true
 
 [functions.alertar-prazos]
 verify_jwt = false
+
+[functions.avisar-folha-preenchida]
+verify_jwt = false

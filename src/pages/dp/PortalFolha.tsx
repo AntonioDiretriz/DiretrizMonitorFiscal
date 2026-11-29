@@ -15,7 +15,7 @@ import { db } from "@/lib/dp/db";
 import { clientePodeEditar, fmtMoeda } from "@/lib/dp/folha";
 
 type Portal = {
-  competencia: string; status: string; submitted_at: string | null;
+  competencia: string; departamento?: string; status: string; submitted_at: string | null;
   empresa: { nome: string; cnpj: string | null; codigo: string | null };
   rubricas: { id: string; nome: string; codigo: string }[];
   funcionarios: { id: string; nome: string; codigo: string }[];
@@ -67,7 +67,7 @@ export default function PortalFolha() {
         <div>
           <p className="text-sm uppercase tracking-wide text-[#ED3237]">Relação de valores para folha de pagamento</p>
           <h1 className="text-2xl font-semibold text-[#10143D]">{data.empresa.nome}</h1>
-          <p className="text-sm text-muted-foreground">CNPJ {data.empresa.cnpj || "—"} · Competência <b className="text-foreground">{data.competencia}</b></p>
+          <p className="text-sm text-muted-foreground">CNPJ {data.empresa.cnpj || "—"} · Competência <b className="text-foreground">{data.competencia}</b>{data.departamento ? <> · Setor <b className="text-foreground">{data.departamento}</b></> : null}</p>
         </div>
         <span className="text-xs text-muted-foreground">{salvando > 0 ? "Salvando…" : editavel ? "Alterações salvas automaticamente" : ""}</span>
       </div>

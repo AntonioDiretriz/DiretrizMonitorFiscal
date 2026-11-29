@@ -16,7 +16,15 @@ import {
   STATUS_FOLHA, chaveCompetencia, competenciaValida, lerPlanilha, lerRelacaoEmpregados, proximaCompetencia, type ModuloFolha,
 } from "@/lib/dp/folha";
 
-type Competencia = { id: string; empresa_id: string; competencia: string; status: string; created_at: string };
+type Competencia = {
+  id: string; empresa_id: string; competencia: string; departamento: string; status: string; created_at: string;
+  criado_por: string | null; criado_por_email: string | null;
+};
+
+/** Mais recente primeiro; no mesmo mês, por setor. */
+const ordenar = (a: Competencia, b: Competencia) =>
+  chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia)) || a.departamento.localeCompare(b.departamento);
+const rotulo = (c: Pick<Competencia, "competencia" | "departamento">) => c.departamento ? `${c.competencia} · ${c.departamento}` : c.competencia;
 type EmpresaDP = { id: string; razao_social: string; cnpj: string; codigo_dominio: string | null };
 
 const TEXTOS: Record<ModuloFolha, { titulo: string; descricao: string; icon: typeof Wallet }> = {
@@ -48,30 +56,42 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
   const [busca, setBusca] = useState("");
   const [novaAberta, setNovaAberta] = useState(false);
   const [empresaInicial, setEmpresaInicial] = useState<string | undefined>();
+  const [responsavel, setResponsavel] = useState("todas");
+  const { isAdmin, user } = useAuth();
   const empresas = useEmpresasDP();
   const { titulo, descricao, icon: Icon } = TEXTOS[modulo];
 
   const comps = useQuery({
     queryKey: ["dp-competencias", modulo],
     queryFn: async () => {
-      const { data, error } = await db.from("dp_folha_competencias").select("id, empresa_id, competencia, status, created_at").eq("modulo", modulo);
+      const { data, error } = await db.from("dp_folha_competencias").select("id, empresa_id, competencia, departamento, status, created_at, criado_por, criado_por_email").eq("modulo", modulo);
       if (error) throw error;
       return (data ?? []) as Competencia[];
     },
   });
 
+  const responsaveis = useMemo(
+    () => [...new Set((comps.data ?? []).map((c) => c.criado_por_email).filter((e): e is string => Boolean(e)))].sort(),
+    [comps.data],
+  );
+  const visiveis = useMemo(() => (comps.data ?? []).filter((c) =>
+    responsavel === "todas" ? true
+      : responsavel === "minhas" ? c.criado_por === user?.id
+        : responsavel === "sem" ? !c.criado_por
+          : c.criado_por_email === responsavel), [comps.data, responsavel, user?.id]);
+
   const grupos = useMemo(() => {
     const porEmpresa = new Map<string, Competencia[]>();
-    for (const c of comps.data ?? []) porEmpresa.set(c.empresa_id, [...(porEmpresa.get(c.empresa_id) ?? []), c]);
+    for (const c of visiveis) porEmpresa.set(c.empresa_id, [...(porEmpresa.get(c.empresa_id) ?? []), c]);
     const t = busca.trim().toLowerCase();
     return (empresas.data ?? [])
       .filter((e) => porEmpresa.has(e.id))
       .filter((e) => !t || e.razao_social.toLowerCase().includes(t) || e.cnpj.includes(t))
-      .map((e) => ({ empresa: e, comps: [...porEmpresa.get(e.id)!].sort((a, b) => chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia))) }));
-  }, [comps.data, empresas.data, busca]);
+      .map((e) => ({ empresa: e, comps: [...porEmpresa.get(e.id)!].sort(ordenar) }));
+  }, [visiveis, empresas.data, busca]);
 
-  const pendentes = (comps.data ?? []).filter((c) => c.status === "enviado" || c.status === "reaberto").length;
-  const preenchidas = (comps.data ?? []).filter((c) => c.status === "preenchido").length;
+  const pendentes = visiveis.filter((c) => c.status === "enviado" || c.status === "reaberto").length;
+  const preenchidas = visiveis.filter((c) => c.status === "preenchido").length;
 
   return (
     <div className="space-y-6">
@@ -91,9 +111,22 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
         </div>
       )}
 
-      <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <Input className="pl-9" placeholder="Buscar empresa ou CNPJ" value={busca} onChange={(e) => setBusca(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative w-full max-w-md">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input className="pl-9" placeholder="Buscar empresa ou CNPJ" value={busca} onChange={(e) => setBusca(e.target.value)} />
+        </div>
+        {isAdmin && (
+          <Select value={responsavel} onValueChange={setResponsavel}>
+            <SelectTrigger className="w-64" aria-label="Filtrar por responsável"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="todas">Todas as responsáveis</SelectItem>
+              <SelectItem value="minhas">Só as minhas</SelectItem>
+              {responsaveis.map((e) => <SelectItem key={e} value={e}>{e}</SelectItem>)}
+              <SelectItem value="sem">Sem responsável</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
       {comps.isLoading || empresas.isLoading ? (
@@ -118,17 +151,20 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
                   <Button size="sm" variant="outline" onClick={() => { setEmpresaInicial(empresa.id); setNovaAberta(true); }}><Plus className="mr-1 h-3.5 w-3.5" />Competência</Button>
                 </div>
                 <div className="mt-4 space-y-1.5">
-                  {lista.slice(0, 6).map((c) => (
+                  {lista.slice(0, 8).map((c) => (
                     <button key={c.id} type="button" onClick={() => navigate(`/dp/competencia/${c.id}`)}
                       className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-sm transition hover:border-primary">
-                      <span className="font-medium">{c.competencia}</span>
+                      <span className="min-w-0 text-left">
+                        <span className="font-medium">{rotulo(c)}</span>
+                        {isAdmin && c.criado_por_email && <span className="block truncate text-xs text-muted-foreground">{c.criado_por_email}</span>}
+                      </span>
                       <span className="flex items-center gap-2">
                         {modulo === "variaveis" && <Badge variant="outline" className={STATUS_FOLHA[c.status]?.cls}>{STATUS_FOLHA[c.status]?.label ?? c.status}</Badge>}
                         <ChevronRight className="h-4 w-4 text-muted-foreground" />
                       </span>
                     </button>
                   ))}
-                  {lista.length > 6 && <p className="pt-1 text-xs text-muted-foreground">+ {lista.length - 6} competências anteriores</p>}
+                  {lista.length > 8 && <p className="pt-1 text-xs text-muted-foreground">+ {lista.length - 8} competências anteriores</p>}
                 </div>
               </CardContent>
             </Card>
@@ -156,19 +192,32 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   const [empresaId, setEmpresaId] = useState("");
   const [filtro, setFiltro] = useState("");
   const [comp, setComp] = useState("");
+  const [setor, setSetor] = useState("");
   const [origem, setOrigem] = useState<Origem>("copiar");
   const [arquivo, setArquivo] = useState<File | null>(null);
   const [salvando, setSalvando] = useState(false);
 
-  const ultima = useMemo(() => competencias
-    .filter((c) => c.empresa_id === empresaId)
-    .sort((a, b) => chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia)))[0], [competencias, empresaId]);
+  /** Última competência da empresa no setor (base para copiar funcionários e rubricas). */
+  const ultimaDe = (emp: string, set: string) => competencias
+    .filter((c) => c.empresa_id === emp && c.departamento === set.trim().toUpperCase())
+    .sort(ordenar)[0];
+  const ultima = useMemo(() => ultimaDe(empresaId, setor), [competencias, empresaId, setor]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setoresDaEmpresa = useMemo(
+    () => [...new Set(competencias.filter((c) => c.empresa_id === empresaId && c.departamento).map((c) => c.departamento))].sort(),
+    [competencias, empresaId],
+  );
+
+  const sugerir = (emp: string, set: string) => {
+    const ult = ultimaDe(emp, set);
+    setComp(proximaCompetencia(ult?.competencia));
+    setOrigem(ult ? "copiar" : "branco");
+  };
 
   const abrir = (o: boolean) => {
     if (o) {
       const emp = empresaInicial ?? "";
-      const ult = competencias.filter((c) => c.empresa_id === emp).sort((a, b) => chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia)))[0];
-      setEmpresaId(emp); setFiltro(""); setComp(proximaCompetencia(ult?.competencia)); setOrigem(ult ? "copiar" : "branco"); setArquivo(null);
+      setEmpresaId(emp); setFiltro(""); setSetor(""); setArquivo(null);
+      sugerir(emp, "");
     }
     onOpenChange(o);
   };
@@ -182,8 +231,10 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
     setSalvando(true);
     try {
       const { data: c, error } = await db.from("dp_folha_competencias")
-        .insert({ escritorio_id: ownerUserId, empresa_id: empresaId, modulo, competencia: comp }).select("id").single();
-      if (error) throw new Error(error.code === "23505" ? "Essa competência já existe para a empresa." : error.message);
+        .insert({ escritorio_id: ownerUserId, empresa_id: empresaId, modulo, competencia: comp, departamento: setor.trim().toUpperCase() }).select("id").single();
+      if (error) throw new Error(error.code === "23505"
+        ? `Já existe a competência ${rotulo({ competencia: comp, departamento: setor.trim().toUpperCase() })} para a empresa.`
+        : error.message);
 
       if (origem === "copiar" && ultima) {
         const [{ data: rubs }, { data: funcs }] = await Promise.all([
@@ -240,10 +291,8 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
           <div className="space-y-1.5">
             <Label>Empresa</Label>
             <Select value={empresaId} onValueChange={(v) => {
-              setEmpresaId(v);
-              const ult = competencias.filter((c) => c.empresa_id === v).sort((a, b) => chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia)))[0];
-              setComp(proximaCompetencia(ult?.competencia));
-              setOrigem(ult ? "copiar" : "branco");
+              setEmpresaId(v); setSetor("");
+              sugerir(v, "");
             }}>
               <SelectTrigger><SelectValue placeholder="Selecione a empresa" /></SelectTrigger>
               <SelectContent>
@@ -254,6 +303,13 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
             <p className="text-xs text-muted-foreground">As empresas vêm do cadastro em Configuração → Empresas.</p>
           </div>
           <div className="space-y-1.5">
+            <Label htmlFor="nova-setor">Setor / departamento do cliente <span className="font-normal text-muted-foreground">(opcional)</span></Label>
+            <Input id="nova-setor" list="setores-empresa" value={setor} placeholder="Ex.: LOJA CENTRO, ADMINISTRATIVO"
+              onChange={(e) => { setSetor(e.target.value); sugerir(empresaId, e.target.value); }} />
+            <datalist id="setores-empresa">{setoresDaEmpresa.map((s) => <option key={s} value={s} />)}</datalist>
+            <p className="text-xs text-muted-foreground">Use quando a empresa tiver mais de uma planilha no mesmo mês. Cada setor tem seu próprio link para o cliente.</p>
+          </div>
+          <div className="space-y-1.5">
             <Label>Competência (MM/AAAA)</Label>
             <Input value={comp} onChange={(e) => setComp(e.target.value)} placeholder="11/2026" />
           </div>
@@ -262,7 +318,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
             <Select value={origem} onValueChange={(v) => { setOrigem(v as Origem); setArquivo(null); }}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                {ultima && <SelectItem value="copiar">Copiar funcionários e rubricas de {ultima.competencia}</SelectItem>}
+                {ultima && <SelectItem value="copiar">Copiar funcionários e rubricas de {rotulo(ultima)}</SelectItem>}
                 <SelectItem value="branco">Planilha em branco</SelectItem>
                 <SelectItem value="excel">Importar planilha Excel</SelectItem>
                 <SelectItem value="pdf">Importar PDF “Relação de Empregados” (Domínio)</SelectItem>

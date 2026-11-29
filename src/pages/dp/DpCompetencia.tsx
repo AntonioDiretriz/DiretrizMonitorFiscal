@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CelulaValor } from "@/components/dp/CelulaValor";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
@@ -19,7 +20,7 @@ export default function DpCompetencia() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const { user, temModulo, podeExcluir } = useAuth();
+  const { user, temModulo, podeExcluir, isAdmin, ownerUserId } = useAuth();
   const key = ["dp-competencia", id];
   const [novaRub, setNovaRub] = useState({ nome: "", codigo: "" });
 
@@ -38,6 +39,16 @@ export default function DpCompetencia() {
         ? await db.from("dp_folha_lancamentos").select("*").in("funcionario_id", ids)
         : { data: [] as { funcionario_id: string; rubrica_id: string; valor: number }[] };
       return { comp, rubricas: (rubricas ?? []) as Rubrica[], funcionarios: (funcionarios ?? []) as Funcionario[], lancamentos: lancamentos ?? [] };
+    },
+  });
+  // Equipe (para o gestor trocar a responsável pela competência)
+  const equipe = useQuery({
+    queryKey: ["dp-equipe", ownerUserId],
+    enabled: isAdmin && !!ownerUserId,
+    queryFn: async () => {
+      const { data, error } = await db.from("usuarios_perfil").select("user_id, nome, email").eq("escritorio_owner_id", ownerUserId).not("user_id", "is", null).order("nome");
+      if (error) throw error;
+      return [{ user_id: ownerUserId as string, nome: "Dono do escritório", email: "" }, ...((data ?? []) as { user_id: string; nome: string; email: string }[])];
     },
   });
   const valores = useMemo(() => new Map((data?.lancamentos ?? []).map((l) => [`${l.funcionario_id}:${l.rubrica_id}`, Number(l.valor)])), [data]);
@@ -87,6 +98,22 @@ export default function DpCompetencia() {
     refresh(); qc.invalidateQueries({ queryKey: ["dp-empresas"] });
   };
 
+  const editarSetor = async () => {
+    const novo = window.prompt("Setor / departamento do cliente (deixe vazio para nenhum)", comp.departamento ?? "");
+    if (novo === null || novo.trim().toUpperCase() === (comp.departamento ?? "")) return;
+    const { error } = await db.from("dp_folha_competencias").update({ departamento: novo }).eq("id", id);
+    if (error) { toast.error(error.code === "23505" ? "Já existe essa competência para esse setor." : error.message); return; }
+    refresh(); qc.invalidateQueries({ queryKey: ["dp-competencias"] });
+  };
+
+  const trocarResponsavel = async (uid: string) => {
+    if (uid === comp.criado_por) return;
+    const { error } = await db.from("dp_folha_competencias").update({ criado_por: uid }).eq("id", id);
+    if (error) { toast.error(error.message); return; }
+    toast.success("Responsável alterada.");
+    refresh(); qc.invalidateQueries({ queryKey: ["dp-competencias"] });
+  };
+
   const editarCompetencia = async () => {
     const nova = window.prompt("Nova competência (MM/AAAA)", comp.competencia)?.trim();
     if (!nova || nova === comp.competencia) return;
@@ -108,7 +135,22 @@ export default function DpCompetencia() {
             <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={editarCodigoDominio}>{empresa.codigo_dominio || "definir"}</button>
             {" "}· Competência <b className="text-foreground">{comp.competencia}</b>
             <button type="button" title="Editar competência" className="ml-1 inline-flex align-middle text-muted-foreground hover:text-primary" onClick={editarCompetencia}><Pencil className="h-3.5 w-3.5" /></button>
+            {" "}· Setor{" "}
+            <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={editarSetor}>{comp.departamento || "nenhum"}</button>
           </p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>Responsável:</span>
+            {isAdmin && equipe.data ? (
+              <Select value={comp.criado_por ?? ""} onValueChange={trocarResponsavel}>
+                <SelectTrigger className="h-7 w-64 text-xs" aria-label="Responsável pela competência"><SelectValue placeholder="Sem responsável" /></SelectTrigger>
+                <SelectContent>
+                  {equipe.data.map((m) => <SelectItem key={m.user_id} value={m.user_id}>{m.nome}{m.email ? ` · ${m.email}` : ""}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            ) : (
+              <b className="text-foreground">{comp.criado_por_email || "—"}</b>
+            )}
+          </div>
           {!vr && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="outline" className={STATUS_FOLHA[comp.status]?.cls}>{STATUS_FOLHA[comp.status]?.label ?? comp.status}</Badge>

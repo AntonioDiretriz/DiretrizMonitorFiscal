@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Plus, Search, Building2, Trash2, Loader2, Pencil, MapPin, UserPlus, Cake, Users2, Banknote, Upload, Monitor, Landmark, RefreshCw, Wifi, Copy, CheckCheck, ExternalLink } from "lucide-react";
+import { Plus, Search, Building2, Trash2, Loader2, Pencil, MapPin, UserPlus, Cake, Users2, Banknote, Upload, Monitor, Landmark, RefreshCw, Wifi, Copy, CheckCheck, ExternalLink, FileUp } from "lucide-react";
 import { BankLogo } from "@/components/BankLogo";
 import { ExportButton } from "@/components/ExportButton";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -20,6 +20,7 @@ import { format, parseISO } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import type { Tables } from "@/integrations/supabase/types";
 import * as XLSX from "xlsx";
+import { ImportarRelacaoDominio } from "@/components/empresas/ImportarRelacaoDominio";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -385,6 +386,9 @@ export default function Empresas() {
   const [editingId,  setEditingId]  = useState<string | null>(null);
   const [page,       setPage]       = useState(0);
   const [totalCount, setTotalCount] = useState(0);
+  const [situacao,   setSituacao]   = useState<"ativas" | "inativas" | "todas">("ativas");
+  const [metricas,   setMetricas]   = useState({ total: 0, ativas: 0, inativas: 0 });
+  const [importarDominioAberto, setImportarDominioAberto] = useState(false);
 
   const [socios,    setSocios]    = useState<Socio[]>([]);
   const [socioForm, setSocioForm] = useState<Socio>(EMPTY_SOCIO);
@@ -570,13 +574,16 @@ export default function Empresas() {
   const loadEmpresas = useCallback(async () => {
     if (!user) return;
     const from = page * PAGE_SIZE;
-    const { data, count } = await supabase
-      .from("empresas")
-      .select("*", { count: "exact" })
-      .order("razao_social")
-      .range(from, from + PAGE_SIZE - 1);
+    let q = supabase.from("empresas").select("*", { count: "exact" });
+    if (situacao !== "todas") q = q.eq("ativa", situacao === "ativas");
+    const [{ data, count }, ativas, inativas] = await Promise.all([
+      q.order("razao_social").range(from, from + PAGE_SIZE - 1),
+      supabase.from("empresas").select("id", { count: "exact", head: true }).eq("ativa", true),
+      supabase.from("empresas").select("id", { count: "exact", head: true }).eq("ativa", false),
+    ]);
     setEmpresas(data || []);
     setTotalCount(count ?? 0);
+    setMetricas({ total: (ativas.count ?? 0) + (inativas.count ?? 0), ativas: ativas.count ?? 0, inativas: inativas.count ?? 0 });
 
     if (data && data.length > 0) {
       const ids = data.map(e => e.id);
@@ -597,9 +604,18 @@ export default function Empresas() {
       }
       setContasMap(cbMap);
     }
-  }, [user, page]);
+  }, [user, page, situacao]);
 
   useEffect(() => { loadEmpresas(); }, [loadEmpresas]);
+
+  const alternarSituacao = async (emp: Tables<"empresas">) => {
+    const ativa = !emp.ativa;
+    if (!ativa && !window.confirm(`Inativar ${emp.razao_social}? Ela deixa de aparecer nas rotinas e listas, mas pode ser reativada depois.`)) return;
+    const { error } = await supabase.from("empresas").update({ ativa }).eq("id", emp.id);
+    if (error) { toast({ title: "Erro ao alterar situação", description: error.message, variant: "destructive" }); return; }
+    toast({ title: ativa ? "Empresa reativada" : "Empresa inativada" });
+    loadEmpresas();
+  };
 
   // Carrega todos os membros da equipe (sem filtro de papel)
   useEffect(() => {
@@ -1080,6 +1096,11 @@ export default function Empresas() {
               { header: "Sócios",        value: r => (sociosMap[r.id] ?? []).map(s => s.nome).join(", "), width: 2 },
             ]}
           />
+
+          {PODE_INCLUIR && PODE_EDITAR && (
+            <Button variant="outline" onClick={() => setImportarDominioAberto(true)}><FileUp className="mr-2 h-4 w-4" /> Importar do Domínio</Button>
+          )}
+          <ImportarRelacaoDominio aberto={importarDominioAberto} onOpenChange={setImportarDominioAberto} onConcluido={loadEmpresas} />
 
           <Dialog open={dialogOpen} onOpenChange={open => { if (!open) resetDialog(); setDialogOpen(open); }}>
             {PODE_INCLUIR && (
@@ -1659,6 +1680,24 @@ export default function Empresas() {
         </div>
       </div>
 
+      {/* Métricas */}
+      <div className="grid grid-cols-3 gap-4">
+        {([
+          ["todas", "Empresas cadastradas", metricas.total, "text-foreground"],
+          ["ativas", "Ativas", metricas.ativas, "text-emerald-600"],
+          ["inativas", "Inativas", metricas.inativas, "text-muted-foreground"],
+        ] as const).map(([valor, rotulo, n, cor]) => (
+          <button key={valor} type="button" onClick={() => { setSituacao(valor); setPage(0); }} className="text-left">
+            <Card className={situacao === valor ? "border-primary ring-1 ring-primary" : "hover:border-primary/50"}>
+              <CardContent className="p-4">
+                <p className="text-xs text-muted-foreground">{rotulo}</p>
+                <p className={`text-2xl font-bold ${cor}`}>{n}</p>
+              </CardContent>
+            </Card>
+          </button>
+        ))}
+      </div>
+
       {/* Search + filter chip */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative max-w-sm flex-1">
@@ -1685,6 +1724,7 @@ export default function Empresas() {
                 <TableHead>Sócios</TableHead>
                 <TableHead>Bancos</TableHead>
                 <TableHead>Contato</TableHead>
+                <TableHead>Situação</TableHead>
                 <TableHead className="w-12"></TableHead>
               </TableRow>
             </TableHeader>
@@ -1760,6 +1800,14 @@ export default function Empresas() {
                       {emp.email_responsavel && <div className="text-xs text-muted-foreground truncate max-w-[160px]">{emp.email_responsavel}</div>}
                     </TableCell>
                     <TableCell>
+                      <button type="button" disabled={!PODE_EDITAR} onClick={() => alternarSituacao(emp)}
+                        title={PODE_EDITAR ? (emp.ativa ? "Clique para inativar" : "Clique para reativar") : undefined}>
+                        <Badge variant="outline" className={emp.ativa ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-100 text-slate-600"}>
+                          {emp.ativa ? "Ativa" : "Inativa"}
+                        </Badge>
+                      </button>
+                    </TableCell>
+                    <TableCell>
                       <div className="flex items-center gap-1 justify-end">
                         {PODE_EDITAR && (
                           <Button variant="ghost" size="icon" onClick={() => handleEdit(emp)}>
@@ -1791,9 +1839,9 @@ export default function Empresas() {
                 );
               }) : (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                  <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
                     <Building2 className="mx-auto h-8 w-8 mb-2 opacity-40" />
-                    Nenhuma empresa cadastrada
+                    {situacao === "inativas" ? "Nenhuma empresa inativa" : "Nenhuma empresa cadastrada"}
                   </TableCell>
                 </TableRow>
               )}
