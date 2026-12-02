@@ -1,6 +1,21 @@
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
 import { Outlet } from "react-router-dom";
+import { Moon, Sun } from "lucide-react";
+import { useTheme } from "next-themes";
+import { Button } from "@/components/ui/button";
+
+/** Alterna entre tema claro e escuro (a escolha fica salva no navegador). */
+function BotaoTema() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const escuro = resolvedTheme === "dark";
+  const rotulo = escuro ? "Usar tema claro" : "Usar tema escuro";
+  return (
+    <Button variant="ghost" size="icon" className="ml-auto" title={rotulo} aria-label={rotulo} onClick={() => setTheme(escuro ? "light" : "dark")}>
+      {escuro ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+    </Button>
+  );
+}
 
 export function AppLayout() {
   return (
@@ -13,6 +28,7 @@ export function AppLayout() {
             <h2 className="text-sm font-medium text-muted-foreground">
               Monitoramento de Certidões Negativas
             </h2>
+            <BotaoTema />
           </header>
           <main className="flex-1 p-6 overflow-auto">
             <Outlet />
