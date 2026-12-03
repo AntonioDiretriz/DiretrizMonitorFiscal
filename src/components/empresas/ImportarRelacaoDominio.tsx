@@ -84,7 +84,7 @@ export function ImportarRelacaoDominio({ aberto, onOpenChange, onConcluido }: {
     try {
       for (let i = 0; i < novas.length; i += 200) {
         const { error } = await db.from("empresas").insert(novas.slice(i, i + 200).map((n) => ({
-          user_id: ownerUserId, cnpj: n.cnpj, razao_social: n.razao_social.toUpperCase(), codigo_dominio: n.codigo || null, ativa: true,
+          ...n.extras, user_id: ownerUserId, cnpj: n.cnpj, razao_social: n.razao_social.toUpperCase(), codigo_dominio: n.codigo || null, ativa: true,
         })));
         if (error) falhas.push(`Cadastro: ${error.message}`);
       }

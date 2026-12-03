@@ -4,13 +4,30 @@
  */
 import * as XLSX from "xlsx";
 
-export type EmpresaLida = { codigo: string; razao_social: string; cnpj: string; ativa: boolean | null };
+export type EmpresaLida = {
+  codigo: string; razao_social: string; cnpj: string; ativa: boolean | null;
+  /** Dados extras da ficha "Dados cadastrais" (usados ao cadastrar empresa nova). */
+  extras?: Partial<Record<"municipio" | "uf" | "inscricao_estadual" | "inscricao_municipal" | "email_responsavel" | "telefone", string>>;
+};
 export type EmpresaCadastro = { id: string; razao_social: string; cnpj: string | null; codigo_dominio: string | null; ativa: boolean };
 
 const so = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 const txt = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
 const DOC = /(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}|\b\d{14}\b|\b\d{11}\b)/;
-const docValido = (d: string) => d.length === 14 || d.length === 11;
+/** CNPJ (14) ou CPF (11) com dígitos verificadores corretos. Descarta os CNPJs fictícios das empresas "EXEMPLO" do Domínio. */
+function docValido(d: string): boolean {
+  if (!/^(\d{11}|\d{14})$/.test(d) || /^(\d)\1+$/.test(d)) return false;
+  const dv = (base: string, pesos: number[]) => {
+    const r = pesos.reduce((s, p, i) => s + Number(base[i]) * p, 0) % 11;
+    return d.length === 14 ? (r < 2 ? 0 : 11 - r) : ((r * 10) % 11) % 10;
+  };
+  if (d.length === 14) {
+    const p1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+    return dv(d, p1) === Number(d[12]) && dv(d, [6, ...p1]) === Number(d[13]);
+  }
+  const cpf = (n: number) => (d.slice(0, n).split("").reduce((s, c, i) => s + Number(c) * (n + 1 - i), 0) * 10) % 11 % 10;
+  return cpf(9) === Number(d[9]) && cpf(10) === Number(d[10]);
+}
 
 /** "Ativa" / "Inativa" / "A" / "I" → boolean; vazio → null. */
 export function lerSituacao(v: unknown): boolean | null {
@@ -65,6 +82,65 @@ export function interpretarLinhas(linhas: string[]): EmpresaLida[] {
   return out;
 }
 
+// Rótulo = texto curto sem espaços duplos terminado em ":" (ex.: "Data de registro:")
+const ROTULO_NO_INICIO = /^[^\s:](?:(?!\s{2})[^:]){0,40}:(\s|$)/;
+const PROXIMO_ROTULO = /\s{2,}[^\s:](?:(?!\s{2})[^:]){0,40}:(\s|$)/;
+
+/** Valor de "Rótulo:" numa linha "Rótulo:  valor   Outro rótulo:  valor". */
+function campoNaLinha(linha: string, rotulo: string): string | null {
+  const i = linha.indexOf(rotulo + ":");
+  if (i < 0 || (i > 0 && !/\s/.test(linha[i - 1]))) return null;
+  const resto = linha.slice(i + rotulo.length + 1).replace(/^\s+/, "");
+  // campo vazio: logo depois vem o próximo "Rótulo:"
+  if (ROTULO_NO_INICIO.test(resto)) return "";
+  // o valor termina onde começa o próximo "Rótulo:" (separado por 2+ espaços)
+  const fim = resto.search(PROXIMO_ROTULO);
+  return (fim < 0 ? resto : resto.slice(0, fim)).trim();
+}
+
+/**
+ * Ficha "Dados cadastrais" do Domínio (Relatório de Empresas): um bloco por
+ * empresa, começando em "Código:", com "Razão social:", "CNPJ/CPF/CEI/CAEPF:" e "Situação:".
+ */
+export function interpretarFichas(linhas: string[]): EmpresaLida[] {
+  const out: EmpresaLida[] = [];
+  let bloco: string[] | null = null;
+  const fechar = () => {
+    if (!bloco) return;
+    const campo = (...rotulos: string[]) => {
+      for (const r of rotulos) for (const l of bloco!) {
+        const v = campoNaLinha(l, r);
+        if (v) return v;
+      }
+      return "";
+    };
+    const cnpj = so(campo("CNPJ/CPF/CEI/CAEPF", "CNPJ/CPF", "CNPJ", "C.N.P.J."));
+    const nome = campo("Razão social", "Razao social", "Nome");
+    // "EXEMPLO…" são as empresas de demonstração que vêm no Domínio
+    if (docValido(cnpj) && nome && !/^EXEMPLO\b/i.test(nome)) {
+      const extras = {
+        municipio: campo("Município", "Municipio"), uf: campo("UF").slice(0, 2).toUpperCase(),
+        inscricao_estadual: campo("Insc. estadual"), inscricao_municipal: campo("Insc. municipal"),
+        email_responsavel: campo("E-mail"), telefone: campo("Telefone"),
+      };
+      out.push({
+        codigo: so(campo("Código", "Codigo")), razao_social: nome, cnpj,
+        ativa: lerSituacao(campo("Situação", "Situacao")),
+        extras: Object.fromEntries(Object.entries(extras).filter(([, v]) => v)),
+      });
+    }
+    bloco = null;
+  };
+  for (const bruta of linhas) {
+    const l = bruta.replace(/\u00a0/g, " ");
+    if (/^\s*C[óo]digo:/.test(l)) { fechar(); bloco = []; }
+    if (/Sistema licenciado para/i.test(l)) { fechar(); continue; }
+    bloco?.push(l);
+  }
+  fechar();
+  return out;
+}
+
 /** Remove repetidos (mesmo CNPJ) mantendo a primeira ocorrência. */
 const unicas = (l: EmpresaLida[]) => [...new Map(l.map((e) => [e.cnpj, e])).values()];
 
@@ -76,30 +152,38 @@ async function linhasDoPdf(file: File): Promise<string[]> {
   const linhas: string[] = [];
   for (let n = 1; n <= doc.numPages; n++) {
     const c = await (await doc.getPage(n)).getTextContent();
-    const porY = new Map<number, { x: number; s: string }[]>();
-    for (const it of c.items) {
-      if (!("str" in it) || !it.str.trim()) continue;
-      const y = Math.round(it.transform[5] as number);
-      const k = [...porY.keys()].find((ky) => Math.abs(ky - y) <= 2) ?? y;
-      porY.set(k, [...(porY.get(k) ?? []), { x: it.transform[4] as number, s: it.str }]);
-    }
-    for (const y of [...porY.keys()].sort((a, b) => b - a)) {
-      linhas.push(porY.get(y)!.sort((a, b) => a.x - b.x).map((i) => i.s).join("  "));
-    }
+    linhas.push(...linhasDaPagina(c.items.flatMap((it) => ("str" in it ? [{ str: it.str, transform: it.transform as number[] }] : []))));
   }
   return linhas;
 }
 
+/** Junta os textos de uma página do PDF em linhas (mesma altura), da esquerda para a direita. */
+export function linhasDaPagina(itens: { str: string; transform: number[] }[]): string[] {
+  const porY = new Map<number, { x: number; s: string }[]>();
+  for (const it of itens) {
+    if (!it.str.trim()) continue;
+    const y = Math.round(it.transform[5]);
+    const k = [...porY.keys()].find((ky) => Math.abs(ky - y) <= 2) ?? y;
+    porY.set(k, [...(porY.get(k) ?? []), { x: it.transform[4], s: it.str }]);
+  }
+  return [...porY.keys()].sort((a, b) => b - a)
+    .map((y) => porY.get(y)!.sort((a, b) => a.x - b.x).map((i) => i.s).join("  "));
+}
+
 export async function lerRelacaoEmpresas(file: File): Promise<EmpresaLida[]> {
   if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
-    const l = unicas(interpretarLinhas(await linhasDoPdf(file)));
-    if (!l.length) throw new Error("Não encontrei empresas no PDF. Confira se é a Relação de Empresas do Domínio.");
+    const linhas = await linhasDoPdf(file);
+    const fichas = interpretarFichas(linhas);
+    const l = unicas(fichas.length ? fichas : interpretarLinhas(linhas));
+    if (!l.length) throw new Error("Não encontrei empresas no PDF. Use o relatório de Empresas do Domínio (Dados cadastrais) ou a relação em lista com código, nome e CNPJ.");
     return l;
   }
   const wb = XLSX.read(await file.arrayBuffer());
   const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: "" });
   const tabela = interpretarTabela(rows);
-  const l = unicas(tabela ?? interpretarLinhas(rows.map((r) => r.map(txt).join("  "))));
+  const linhas = rows.map((r) => r.map(txt).join("  "));
+  const fichas = tabela?.length ? [] : interpretarFichas(linhas);
+  const l = unicas(tabela?.length ? tabela : fichas.length ? fichas : interpretarLinhas(linhas));
   if (!l.length) throw new Error("Não encontrei empresas na planilha. É preciso ter as colunas Código, Nome/Razão social e CNPJ.");
   return l;
 }
