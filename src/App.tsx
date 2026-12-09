@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ThemeProvider } from "next-themes";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
@@ -10,7 +10,6 @@ import { AppLayout } from "@/components/AppLayout";
 import Auth from "./pages/Auth";
 import Index from "./pages/Index";
 import Empresas from "./pages/Empresas";
-import Certidoes from "./pages/Certidoes";
 import Certificados from "./pages/Certificados";
 import Alertas from "./pages/Alertas";
 import Configuracoes from "./pages/Configuracoes";
@@ -86,7 +85,7 @@ const App = () => (
             >
               <Route path="/" element={<Index />} />
               <Route path="/empresas" element={<Empresas />} />
-              <Route path="/certidoes" element={<Certidoes />} />
+              <Route path="/certidoes" element={<Navigate to="/" replace />} />
               <Route path="/certificados" element={<Certificados />} />
               <Route path="/prazos" element={<ModuloGuard modulo="prazos:controle"><PrazosAcordados /></ModuloGuard>} />
               <Route path="/alertas" element={<Alertas />} />

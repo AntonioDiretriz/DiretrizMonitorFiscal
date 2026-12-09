@@ -41,7 +41,6 @@ type ModuleId = "todos" | "certidoes" | "certificados" | "caixas";
 
 const MODULES: { id: ModuleId; label: string; icon: any; color: string }[] = [
   { id: "todos",        label: "Todos",                 icon: LayoutDashboard, color: NAVY   },
-  { id: "certidoes",    label: "Certidões",             icon: FileCheck,       color: NAVY   },
   { id: "certificados", label: "Certificados Digitais", icon: KeyRound,        color: BLUE   },
   { id: "caixas",       label: "Caixas Postais",        icon: MailOpen,        color: "#0ea5e9" },
 ];
@@ -393,7 +392,7 @@ export default function Index() {
 
   // Visibility per module — respects both active tab AND user permissions
   const show = {
-    certidoes:    temModulo("certidoes")    && (activeModule === "todos" || activeModule === "certidoes"),
+    certidoes:    false, // tela de Certidões retirada
     certificados: temModulo("certificados") && (activeModule === "todos" || activeModule === "certificados"),
     caixas:       temModulo("caixas")       && (activeModule === "todos" || activeModule === "caixas"),
     regime:       activeModule === "todos",
@@ -453,7 +452,7 @@ export default function Index() {
       {/* ── KPI strip (contextual por módulo) ── */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {(activeModule === "todos" ? [
-          ...(temModulo("certidoes")    ? [{ label: "Certidões com Problema", value: certIrreg + certVenc,                                                                                                                                   icon: AlertTriangle, color: RED,       bg: "#fff1f1", to: "/certidoes"                      }] : []),
+          ...(false ? [{ label: "Certidões com Problema", value: certIrreg + certVenc,                                                                                                                                   icon: AlertTriangle, color: RED,       bg: "#fff1f1", to: "/certidoes"                      }] : []),
           ...(temModulo("certificados") ? [{ label: "Certificados Vencendo",  value: (certDigVencData.find(d => d.name === "Vencendo")?.value || 0) + (certDigVencData.find(d => d.name === "Vencidos")?.value || 0), icon: KeyRound, color: AMBER, bg: "#fffbeb", to: "/certificados?filtro=a_expirar" }] : []),
           ...(temModulo("caixas")       ? [{ label: "Caixas A Vencer (30d)",  value: caixasAVencer,                                                                                                                                         icon: MailOpen,      color: AMBER,     bg: "#fffbeb", to: "/caixas-postais?filtro=a_vencer" }] : []),
           { label: "Empresas sem Dados", value: camposEmBranco.semRegime + camposEmBranco.semEmail + camposEmBranco.semTelefone + camposEmBranco.semMunicipio, icon: Building2, color: NAVY, bg: "#f0f1f8", to: "/empresas" },

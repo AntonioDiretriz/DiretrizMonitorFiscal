@@ -64,7 +64,6 @@ export function AppSidebar() {
   const role = isOwner ? "Proprietário" : isAdmin ? "Administrador" : "Colaborador";
 
   const monitoramentoItems = [
-    { title: "Certidões",          url: "/certidoes",        icon: FileCheck,   moduleId: "certidoes:dashboard" },
     { title: "Caixas Postais",     url: "/caixas-postais",   icon: MailOpen,    moduleId: "caixas:dashboard" },
     { title: "Certificados",       url: "/certificados",     icon: KeyRound,    moduleId: "certificados:ativos" },
     { title: "Prazos Acordados",   url: "/prazos",           icon: AlarmClock,  moduleId: "prazos:controle" },
