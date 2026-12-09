@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  CAMPOS_ENTRADA, MESES, brl, calcularAno, importarPlanilha, mesVazio, num, type MesEntrada, type ResultadoTrimestre,
+  CAMPOS_ENTRADA, MESES, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, type Guia, type MesEntrada, type ResultadoTrimestre,
 } from "@/lib/fiscal/lucro-presumido";
 
 const CORES = ["#10143D", "#ED3237", "#3B82F6", "#F59E0B", "#10B981"];
@@ -112,8 +112,20 @@ export default function ApuracaoLPEmpresa() {
 
   const exportarPdf = async () => {
     if ((alterado || status === "erro") && !(await salvar())) { toast.error("Não foi possível salvar. O relatório não foi gerado."); return; }
-    const { gerarRelatorioApuracao } = await import("@/lib/fiscal/apuracao-pdf");
-    gerarRelatorioApuracao({ empresa, ano, aliquotaIss: aliq, meses }).save(`Apuracao_LP_${empresa.razao_social.replace(/[^\w]+/g, "_")}_${ano}.pdf`);
+    try {
+      const { gerarRelatorioApuracao } = await import("@/lib/fiscal/apuracao-pdf");
+      gerarRelatorioApuracao({ empresa, ano, aliquotaIss: aliq, meses }).save(`Apuracao_LP_${empresa.razao_social.replace(/[^\w]+/g, "_")}_${ano}.pdf`);
+      toast.success("Relatório gerado. Confira a pasta de downloads.");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // Depois de uma nova publicação, a aba aberta pode pedir um arquivo que não existe mais
+      if (/dynamically imported module|Importing a module script failed|Failed to fetch/i.test(msg)) {
+        toast.error("O sistema foi atualizado. Recarregando a página…");
+        setTimeout(() => window.location.reload(), 1200);
+      } else {
+        toast.error("Não foi possível gerar o PDF", { description: msg });
+      }
+    }
   };
 
   const anos = Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - 3 + i);
@@ -127,6 +139,7 @@ export default function ApuracaoLPEmpresa() {
     { name: "PIS", value: r.totais.pis }, { name: "COFINS", value: r.totais.cofins }, { name: "ISS", value: r.totais.iss },
   ];
   const receitaTri = r.trimestral.map((t, i) => ({ tri: `${i + 1}º Tri`, Mercadorias: t.receitaMercadorias, Serviços: t.receitaServicos }));
+  const guias = guiasDoAno(r, ano);
   const kfmt = (v: number) => (v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 0 }) + "k";
 
   return (
@@ -169,6 +182,7 @@ export default function ApuracaoLPEmpresa() {
       <Tabs defaultValue="lancamentos">
         <TabsList>
           <TabsTrigger value="lancamentos">Lançamentos</TabsTrigger>
+          <TabsTrigger value="recolher">A recolher</TabsTrigger>
           <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
           <TabsTrigger value="tabela">Demonstrativos</TabsTrigger>
         </TabsList>
@@ -195,6 +209,10 @@ export default function ApuracaoLPEmpresa() {
             </div>
           </Card>
           <p className="mt-2 text-xs text-muted-foreground">Valores em reais. Retenções e PERSE de IR/CSLL são somados no trimestre. Os dados são salvos automaticamente.</p>
+        </TabsContent>
+
+        <TabsContent value="recolher" className="mt-4">
+          <TabelaGuias guias={guias} />
         </TabsContent>
 
         <TabsContent value="dashboard" className="mt-4 grid gap-4 lg:grid-cols-3">
@@ -252,6 +270,74 @@ export default function ApuracaoLPEmpresa() {
           <TabelaMensal r={r} aliq={aliq} />
         </TabsContent>
       </Tabs>
+    </div>
+  );
+}
+
+const fmtDia = (d: string | null) => (d ? d.split("-").reverse().join("/") : "conforme município");
+
+function TabelaGuias({ guias }: { guias: Guia[] }) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  const comValor = guias.filter((g) => g.valor > 0.004);
+  const porMes = MESES.map((_, m) => comValor.filter((g) => g.mes === m)).map((l, m) => ({ m, l })).filter((x) => x.l.length);
+  const total = comValor.reduce((s, g) => s + g.valor, 0);
+  const proxima = comValor.filter((g) => g.vencimento && g.vencimento >= hoje).sort((a, b) => a.vencimento!.localeCompare(b.vencimento!))[0];
+  const proximas = proxima ? comValor.filter((g) => g.vencimento === proxima.vencimento) : [];
+  if (!comValor.length) return <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">Nenhum imposto a recolher com os lançamentos atuais.</CardContent></Card>;
+  return (
+    <div className="space-y-4">
+      {proxima && (
+        <Card className="border-primary/40">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div>
+              <p className="text-xs uppercase tracking-wide text-muted-foreground">Próximo vencimento · {fmtDia(proxima.vencimento)}</p>
+              <p className="text-sm">{proximas.map((g) => `${g.tributo} ${MESES[g.mes]}`).join(" · ")}</p>
+            </div>
+            <p className="text-2xl font-semibold tabular-nums text-primary">{brl(proximas.reduce((s, g) => s + g.valor, 0))}</p>
+          </CardContent>
+        </Card>
+      )}
+      <Card className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-[#10143D] text-white">
+              <tr>
+                <th className="px-3 py-2 text-left font-medium">Competência</th>
+                <th className="px-3 py-2 text-left font-medium">Tributo</th>
+                <th className="px-3 py-2 text-left font-medium">Código DARF</th>
+                <th className="px-3 py-2 text-left font-medium">Vencimento</th>
+                <th className="px-3 py-2 text-right font-medium">Valor a recolher</th>
+              </tr>
+            </thead>
+            <tbody>
+              {porMes.map(({ m, l }) => (
+                <Fragment key={m}>
+                  {l.map((g, i) => {
+                    const vencida = g.vencimento && g.vencimento < hoje;
+                    return (
+                      <tr key={g.tributo} className={"border-t " + (i === 0 ? "border-t-2" : "")}>
+                        <td className="px-3 py-1.5 font-medium">{i === 0 ? MESES[m] : ""}</td>
+                        <td className="px-3 py-1.5">{g.tributo}{(g.tributo === "IRPJ" || g.tributo === "CSLL") && <span className="text-xs text-muted-foreground"> · {Math.floor(m / 3) + 1}º tri (quota única)</span>}</td>
+                        <td className="px-3 py-1.5 text-muted-foreground">{g.codigo}</td>
+                        <td className={"px-3 py-1.5 " + (vencida ? "text-muted-foreground" : "")}>{fmtDia(g.vencimento)}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{num(g.valor)}</td>
+                      </tr>
+                    );
+                  })}
+                  <tr className="bg-muted/50 text-xs">
+                    <td colSpan={4} className="px-3 py-1 text-right text-muted-foreground">Total de {MESES[m]}</td>
+                    <td className="px-3 py-1 text-right font-semibold tabular-nums">{num(l.reduce((s, g) => s + g.valor, 0))}</td>
+                  </tr>
+                </Fragment>
+              ))}
+            </tbody>
+            <tfoot className="border-t-2 bg-muted font-semibold">
+              <tr><td colSpan={4} className="px-3 py-2">Total a recolher no ano</td><td className="px-3 py-2 text-right tabular-nums">{num(total)}</td></tr>
+            </tfoot>
+          </table>
+        </div>
+      </Card>
+      <p className="text-xs text-muted-foreground">Vencimentos ajustados para fim de semana; feriados não são considerados. IRPJ e CSLL em quota única (podem ser pagos em 3 quotas, ver Demonstrativos).</p>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
+import { PainelLucroPresumido } from "@/components/dashboard/PainelLucroPresumido";
 import { useAuth } from "@/contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, Legend, Label,
 } from "recharts";
-import {
+import { Calculator,
   Building2, FileCheck, KeyRound, MailOpen,
   AlertTriangle, CheckCircle, LayoutDashboard,
   Phone, Mail, FileText, MapPin, Cake, PartyPopper,
@@ -37,12 +38,13 @@ const GEO_PALETTE = [
 ];
 
 // ── Module filter config ───────────────────────────────────────────────────────
-type ModuleId = "todos" | "certidoes" | "certificados" | "caixas";
+type ModuleId = "todos" | "certidoes" | "certificados" | "caixas" | "apuracao";
 
 const MODULES: { id: ModuleId; label: string; icon: any; color: string }[] = [
   { id: "todos",        label: "Todos",                 icon: LayoutDashboard, color: NAVY   },
   { id: "certificados", label: "Certificados Digitais", icon: KeyRound,        color: BLUE   },
   { id: "caixas",       label: "Caixas Postais",        icon: MailOpen,        color: "#0ea5e9" },
+  { id: "apuracao",     label: "Lucro Presumido",       icon: Calculator,      color: "#7c3aed" },
 ];
 
 // ── Helpers de aniversário ────────────────────────────────────────────────
@@ -427,7 +429,7 @@ export default function Index() {
 
         {/* Filter tabs — só mostra abas dos módulos permitidos */}
         <div className="flex flex-wrap gap-2">
-          {MODULES.filter(m => m.id === "todos" || temModulo(m.id as any)).map(({ id, label, icon: Icon, color }) => {
+          {MODULES.filter(m => m.id === "todos" || temModulo((m.id === "apuracao" ? "fiscal:apuracao-lp" : m.id) as any)).map(({ id, label, icon: Icon, color }) => {
             const active = activeModule === id;
             return (
               <Button
@@ -449,9 +451,11 @@ export default function Index() {
         </div>
       </div>
 
+      {activeModule === "apuracao" && <PainelLucroPresumido />}
+
       {/* ── KPI strip (contextual por módulo) ── */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {(activeModule === "todos" ? [
+        {(activeModule === "apuracao" ? [] : activeModule === "todos" ? [
           ...(false ? [{ label: "Certidões com Problema", value: certIrreg + certVenc,                                                                                                                                   icon: AlertTriangle, color: RED,       bg: "#fff1f1", to: "/certidoes"                      }] : []),
           ...(temModulo("certificados") ? [{ label: "Certificados Vencendo",  value: (certDigVencData.find(d => d.name === "Vencendo")?.value || 0) + (certDigVencData.find(d => d.name === "Vencidos")?.value || 0), icon: KeyRound, color: AMBER, bg: "#fffbeb", to: "/certificados?filtro=a_expirar" }] : []),
           ...(temModulo("caixas")       ? [{ label: "Caixas A Vencer (30d)",  value: caixasAVencer,                                                                                                                                         icon: MailOpen,      color: AMBER,     bg: "#fffbeb", to: "/caixas-postais?filtro=a_vencer" }] : []),
@@ -743,7 +747,7 @@ export default function Index() {
       )}
 
       {/* ── Alertas Recentes (filtrado por módulo) ── */}
-      {(() => {
+      {activeModule !== "apuracao" && (() => {
         const alertasFiltrados = activeModule === "todos" ? alertas
           : activeModule === "certidoes"    ? alertas.filter(a => a.certidao_id)
           : activeModule === "certificados" ? alertas.filter(a => a.titulo?.toLowerCase().includes("certificado"))

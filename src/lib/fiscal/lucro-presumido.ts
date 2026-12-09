@@ -78,8 +78,9 @@ export function calcularMes(m: MesEntrada, aliquotaIss: number): ResultadoMes {
 }
 
 export function calcularTrimestre(ms: MesEntrada[]): ResultadoTrimestre {
-  const receitaMercadorias = soma(ms, "rec_mercadorias") + soma(ms, "rec_monofasico") + soma(ms, "rec_exterior");
-  const receitaServicos = soma(ms, "rec_servicos");
+  // Receita do exterior (exportação de serviços) presume como serviço: 32% IRPJ e CSLL
+  const receitaMercadorias = soma(ms, "rec_mercadorias") + soma(ms, "rec_monofasico");
+  const receitaServicos = soma(ms, "rec_servicos") + soma(ms, "rec_exterior");
   const receitaTotal = receitaMercadorias + receitaServicos;
   const ateLimite = Math.min(receitaTotal, LIMITE_TRIMESTRE);
   const excedente = Math.max(receitaTotal - LIMITE_TRIMESTRE, 0);
@@ -128,6 +129,52 @@ export function calcularAno(meses: MesEntrada[], aliquotaIss: number) {
   };
   const impostos = totais.irpj + totais.csll + totais.pis + totais.cofins + totais.iss;
   return { mensal, trimestral, totais: { ...totais, impostos, carga: totais.receita ? impostos / totais.receita : 0 } };
+}
+
+export type Guia = {
+  /** Mês de competência (0 = janeiro) */
+  mes: number;
+  tributo: "IRPJ" | "CSLL" | "PIS" | "COFINS" | "ISS";
+  codigo: string;
+  /** Data de vencimento (AAAA-MM-DD); ISS depende do município */
+  vencimento: string | null;
+  valor: number;
+};
+
+const iso = (a: number, m: number, d: number) => `${a}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+/** Último dia útil (seg–sex) do mês; não considera feriados. */
+function ultimoDiaUtil(a: number, m: number) {
+  const d = new Date(a, m + 1, 0);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
+  return iso(a, m, d.getDate());
+}
+/** Dia 25 do mês, antecipado para sexta se cair no fim de semana; não considera feriados. */
+function dia25(a: number, m: number) {
+  const d = new Date(a, m, 25);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
+  return iso(a, m, d.getDate());
+}
+
+/**
+ * Guias a recolher no ano: PIS/COFINS (dia 25 do mês seguinte), ISS (municipal)
+ * e IRPJ/CSLL em quota única (último dia útil do mês seguinte ao trimestre).
+ * Valores negativos (deduções maiores que o imposto) não geram guia.
+ */
+export function guiasDoAno(r: ReturnType<typeof calcularAno>, ano: number): Guia[] {
+  const out: Guia[] = [];
+  const prox = (m: number) => (m === 11 ? [ano + 1, 0] : [ano, m + 1]) as [number, number];
+  r.mensal.forEach((x, m) => {
+    const [a2, m2] = prox(m);
+    out.push({ mes: m, tributo: "PIS", codigo: "8109", vencimento: dia25(a2, m2), valor: Math.max(0, x.pis) });
+    out.push({ mes: m, tributo: "COFINS", codigo: "2172", vencimento: dia25(a2, m2), valor: Math.max(0, x.cofins) });
+    out.push({ mes: m, tributo: "ISS", codigo: "Municipal", vencimento: null, valor: Math.max(0, x.iss) });
+    if (m % 3 === 2) {
+      const t = r.trimestral[(m - 2) / 3];
+      out.push({ mes: m, tributo: "IRPJ", codigo: "2089", vencimento: ultimoDiaUtil(a2, m2), valor: Math.max(0, t.irPagar) });
+      out.push({ mes: m, tributo: "CSLL", codigo: "2372", vencimento: ultimoDiaUtil(a2, m2), valor: Math.max(0, t.csllPagar) });
+    }
+  });
+  return out;
 }
 
 export const brl = (v: number) =>

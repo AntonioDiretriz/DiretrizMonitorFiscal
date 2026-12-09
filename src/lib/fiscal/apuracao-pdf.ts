@@ -1,6 +1,6 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { MESES, brl, calcularAno, num, type MesEntrada, type ResultadoTrimestre } from "./lucro-presumido";
+import { MESES, brl, calcularAno, guiasDoAno, num, type MesEntrada, type ResultadoTrimestre } from "./lucro-presumido";
 
 const NAVY: [number, number, number] = [16, 20, 61];
 const RED: [number, number, number] = [237, 50, 55];
@@ -72,6 +72,24 @@ export function gerarRelatorioApuracao(d: Dados) {
     columnStyles: { 2: { halign: "right" }, 3: { halign: "right" } },
     margin: { left: M, right: M },
   });
+
+  // Guias a recolher
+  const guias = guiasDoAno(r, d.ano).filter((g) => g.valor > 0.004);
+  if (guias.length) {
+    autoTable(doc, {
+      startY: finalY() + 8,
+      head: [["Competência", "Tributo", "Código", "Vencimento", "Valor a recolher"]],
+      body: guias.map((g) => [
+        `${MESES[g.mes]}/${d.ano}`, g.tributo === "IRPJ" || g.tributo === "CSLL" ? `${g.tributo} (${Math.floor(g.mes / 3) + 1}º tri)` : g.tributo,
+        g.codigo, g.vencimento ? g.vencimento.split("-").reverse().join("/") : "Conforme município", brl(g.valor),
+      ]),
+      theme: "striped",
+      styles: { fontSize: 8, cellPadding: 1.6 },
+      headStyles: { fillColor: NAVY },
+      columnStyles: { 4: { halign: "right" } },
+      margin: { left: M, right: M },
+    });
+  }
 
   // Demonstrativo trimestral
   const linhasTri: [string, keyof ResultadoTrimestre, boolean?][] = [

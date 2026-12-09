@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularMes, calcularTrimestre, mesVazio, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
+import { calcularAno, calcularMes, calcularTrimestre, guiasDoAno, mesVazio, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
 
 const m = (p: Partial<MesEntrada>): MesEntrada => ({ ...mesVazio(), ...p });
 
@@ -33,12 +33,27 @@ describe("Lucro Presumido", () => {
   });
 });
 
-it("Receita Exterior entra em IRPJ/CSLL (8%/12%) e não em PIS/COFINS/ISS", () => {
+it("Receita Exterior presume como serviço (32%/32%) e não entra em PIS/COFINS/ISS", () => {
   const r = calcularMes({ ...mesVazio(), rec_exterior: 100000 }, 0.03);
   expect(r.pis).toBe(0);
   expect(r.cofins).toBe(0);
   expect(r.iss).toBe(0);
   const t = calcularTrimestre([{ ...mesVazio(), rec_exterior: 100000 }, mesVazio(), mesVazio()]);
-  expect(t.baseIr).toBeCloseTo(8000, 2);
-  expect(t.baseCsll).toBeCloseTo(12000, 2);
+  expect(t.receitaServicos).toBeCloseTo(100000, 2);
+  expect(t.receitaMercadorias).toBe(0);
+  expect(t.baseIr).toBeCloseTo(32000, 2);
+  expect(t.baseCsll).toBeCloseTo(32000, 2);
+});
+
+it("guias a recolher: PIS/COFINS dia 25 do mês seguinte e IRPJ/CSLL no último dia útil após o trimestre", () => {
+  const meses = Array.from({ length: 12 }, () => ({ ...mesVazio(), rec_servicos: 15000 }));
+  const g = guiasDoAno(calcularAno(meses, 0.03), 2026);
+  const pisJan = g.find((x) => x.tributo === "PIS" && x.mes === 0)!;
+  expect(pisJan.valor).toBeCloseTo(97.5, 2);
+  expect(pisJan.vencimento).toBe("2026-02-25");
+  const irT3 = g.find((x) => x.tributo === "IRPJ" && x.mes === 8)!;
+  expect(irT3.vencimento).toBe("2026-10-30"); // 31/10/2026 é sábado
+  expect(irT3.valor).toBeCloseTo(45000 * 0.32 * 0.15, 2);
+  expect(g.find((x) => x.tributo === "PIS" && x.mes === 11)!.vencimento).toBe("2027-01-25");
+  expect(g.filter((x) => x.tributo === "IRPJ")).toHaveLength(4);
 });
