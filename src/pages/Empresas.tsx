@@ -362,7 +362,7 @@ const EMPTY_FORM = {
   contribuinte_iss: false,
   contribuinte_icms: false,
   // financeiro / integração Domínio
-  codigo_dominio: "", plano_contas_dominio: "", codigo_contabil: "",
+  codigo_dominio: "", plano_contas_dominio: "", codigo_contabil: "", grupo_economico: "",
   // monitoramento — responsáveis por departamento
   responsavel_fiscal_id:   "",
   responsavel_contabil_id: "",
@@ -745,6 +745,7 @@ export default function Empresas() {
       contribuinte_iss:     e.contribuinte_iss  ?? false,
       contribuinte_icms:    e.contribuinte_icms ?? false,
       codigo_dominio:       e.codigo_dominio       || "",
+      grupo_economico:      e.grupo_economico      || "",
       plano_contas_dominio: e.plano_contas_dominio || "",
       codigo_contabil:      e.codigo_contabil      || "",
       responsavel_fiscal_id:   e.responsavel_fiscal_id   || "",
@@ -800,6 +801,7 @@ export default function Empresas() {
       inscricao_municipal:  form.inscricao_municipal.trim()  || null,
       inscricao_estadual:   form.isento_ie ? "ISENTO" : form.inscricao_estadual.trim() || null,
       codigo_dominio:       form.codigo_dominio.trim()       || null,
+      grupo_economico:      form.grupo_economico.trim().toUpperCase() || null,
       plano_contas_dominio: form.plano_contas_dominio.trim() || null,
       codigo_contabil:      form.codigo_contabil.trim()      || null,
       atividade:            form.atividade,
@@ -1163,6 +1165,16 @@ export default function Empresas() {
                         <Label>Razão Social *</Label>
                         <Input placeholder="Nome da empresa" value={form.razao_social} onChange={e => setForm(p => ({ ...p, razao_social: e.target.value }))} required />
                       </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Grupo econômico</Label>
+                      <Input placeholder="Ex.: GRUPO SILVA (deixe vazio se não tiver)" list="grupos-economicos" value={form.grupo_economico}
+                        onChange={e => setForm(p => ({ ...p, grupo_economico: e.target.value }))} />
+                      <datalist id="grupos-economicos">
+                        {[...new Set(empresas.map(x => (x as any).grupo_economico).filter(Boolean))].sort().map(g => <option key={g} value={g} />)}
+                      </datalist>
+                      <p className="text-xs text-muted-foreground">Empresas do mesmo grupo ficam juntas numa pasta em VR e Variáveis da Folha.</p>
                     </div>
 
                     <PerfilTributarioSelector form={form} setForm={setForm} />

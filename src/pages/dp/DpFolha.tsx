@@ -2,7 +2,9 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Building2, ChevronRight, Loader2, Plus, Search, Ticket, Wallet } from "lucide-react";
+import { Building2, ChevronDown, ChevronRight, Copy, Folder, FolderOpen, Loader2, Pencil, Plus, Search, Ticket, Wallet } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -25,7 +27,9 @@ type Competencia = {
 const ordenar = (a: Competencia, b: Competencia) =>
   chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia)) || a.departamento.localeCompare(b.departamento);
 const rotulo = (c: Pick<Competencia, "competencia" | "departamento">) => c.departamento ? `${c.competencia} · ${c.departamento}` : c.competencia;
-type EmpresaDP = { id: string; razao_social: string; cnpj: string; codigo_dominio: string | null };
+type EmpresaDP = { id: string; razao_social: string; cnpj: string; codigo_dominio: string | null; grupo_economico: string | null };
+const SEM_GRUPO = "Sem grupo econômico";
+const nomeGrupo = (e: EmpresaDP) => e.grupo_economico?.trim().toUpperCase() || SEM_GRUPO;
 
 const TEXTOS: Record<ModuloFolha, { titulo: string; descricao: string; icon: typeof Wallet }> = {
   variaveis: {
@@ -44,7 +48,7 @@ function useEmpresasDP() {
   return useQuery({
     queryKey: ["dp-empresas"],
     queryFn: async () => {
-      const { data, error } = await db.from("empresas").select("id, razao_social, cnpj, codigo_dominio").eq("ativa", true).order("razao_social");
+      const { data, error } = await db.from("empresas").select("id, razao_social, cnpj, codigo_dominio, grupo_economico").eq("ativa", true).order("razao_social");
       if (error) throw error;
       return (data ?? []) as EmpresaDP[];
     },
@@ -55,6 +59,7 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
   const navigate = useNavigate();
   const [busca, setBusca] = useState("");
   const [novaAberta, setNovaAberta] = useState(false);
+  const [grupoAberto, setGrupoAberto] = useState<string | null>(null);
   const [empresaInicial, setEmpresaInicial] = useState<string | undefined>();
   const [responsavel, setResponsavel] = useState("todas");
   const { isAdmin, user } = useAuth();
@@ -86,9 +91,24 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
     const t = busca.trim().toLowerCase();
     return (empresas.data ?? [])
       .filter((e) => porEmpresa.has(e.id))
-      .filter((e) => !t || e.razao_social.toLowerCase().includes(t) || e.cnpj.includes(t))
+      .filter((e) => !t || e.razao_social.toLowerCase().includes(t) || e.cnpj.includes(t) || nomeGrupo(e).toLowerCase().includes(t))
       .map((e) => ({ empresa: e, comps: [...porEmpresa.get(e.id)!].sort(ordenar) }));
   }, [visiveis, empresas.data, busca]);
+
+  /** Pastas por grupo econômico (as sem grupo ficam por último). */
+  const pastas = useMemo(() => {
+    const m = new Map<string, typeof grupos>();
+    for (const g of grupos) m.set(nomeGrupo(g.empresa), [...(m.get(nomeGrupo(g.empresa)) ?? []), g]);
+    return [...m.entries()].sort(([a], [b]) => (a === SEM_GRUPO ? 1 : b === SEM_GRUPO ? -1 : a.localeCompare(b)));
+  }, [grupos]);
+  const qc = useQueryClient();
+  const editarGrupo = async (e: EmpresaDP) => {
+    const novo = window.prompt(`Grupo econômico de ${e.razao_social} (deixe vazio para nenhum)`, e.grupo_economico ?? "");
+    if (novo === null) return;
+    const { error } = await db.from("empresas").update({ grupo_economico: novo.trim().toUpperCase() || null }).eq("id", e.id);
+    if (error) { toast.error(error.message); return; }
+    qc.invalidateQueries({ queryKey: ["dp-empresas"] });
+  };
 
   const pendentes = visiveis.filter((c) => c.status === "enviado" || c.status === "reaberto").length;
   const preenchidas = visiveis.filter((c) => c.status === "preenchido").length;
@@ -136,38 +156,19 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
       ) : grupos.length === 0 ? (
         <Card><CardContent className="p-12 text-center text-sm text-muted-foreground">Nenhuma competência ainda. Clique em “Nova competência” para começar.</CardContent></Card>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {grupos.map(({ empresa, comps: lista }) => (
-            <Card key={empresa.id}>
-              <CardContent className="p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><Building2 className="h-5 w-5" /></div>
-                    <div className="min-w-0">
-                      <h2 className="truncate font-semibold leading-tight">{empresa.razao_social}</h2>
-                      <p className="text-xs text-muted-foreground">Cód. Domínio {empresa.codigo_dominio || "—"} · CNPJ {empresa.cnpj || "—"}</p>
-                    </div>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => { setEmpresaInicial(empresa.id); setNovaAberta(true); }}><Plus className="mr-1 h-3.5 w-3.5" />Competência</Button>
-                </div>
-                <div className="mt-4 space-y-1.5">
-                  {lista.slice(0, 8).map((c) => (
-                    <button key={c.id} type="button" onClick={() => navigate(`/dp/competencia/${c.id}`)}
-                      className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-sm transition hover:border-primary">
-                      <span className="min-w-0 text-left">
-                        <span className="font-medium">{rotulo(c)}</span>
-                        {isAdmin && c.criado_por_email && <span className="block truncate text-xs text-muted-foreground">{c.criado_por_email}</span>}
-                      </span>
-                      <span className="flex items-center gap-2">
-                        {modulo === "variaveis" && <Badge variant="outline" className={STATUS_FOLHA[c.status]?.cls}>{STATUS_FOLHA[c.status]?.label ?? c.status}</Badge>}
-                        <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                      </span>
-                    </button>
-                  ))}
-                  {lista.length > 8 && <p className="pt-1 text-xs text-muted-foreground">+ {lista.length - 8} competências anteriores</p>}
-                </div>
-              </CardContent>
-            </Card>
+        <div className="space-y-3">
+          {pastas.map(([grupo, itens]) => (
+            <PastaGrupo key={grupo} nome={grupo} itens={itens} semGrupo={grupo === SEM_GRUPO} aberta={pastas.length === 1 || !!busca.trim()}
+              onCompetenciaGrupo={() => setGrupoAberto(grupo)}>
+              <div className="grid gap-4 md:grid-cols-2">
+                {itens.map(({ empresa, comps: lista }) => (
+                  <EmpresaCard key={empresa.id} empresa={empresa} lista={lista} modulo={modulo} isAdmin={isAdmin}
+                    onAbrir={(id) => navigate(`/dp/competencia/${id}`)}
+                    onNova={() => { setEmpresaInicial(empresa.id); setNovaAberta(true); }}
+                    onGrupo={() => editarGrupo(empresa)} />
+                ))}
+              </div>
+            </PastaGrupo>
           ))}
         </div>
       )}
@@ -177,7 +178,203 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
         empresaInicial={empresaInicial} empresas={empresas.data ?? []} competencias={comps.data ?? []}
         onCriada={(id) => navigate(`/dp/competencia/${id}`)}
       />
+
+      <CompetenciaDoGrupo
+        grupo={grupoAberto} onClose={() => setGrupoAberto(null)} modulo={modulo}
+        empresas={(empresas.data ?? []).filter((e) => grupoAberto && nomeGrupo(e) === grupoAberto)}
+        competencias={comps.data ?? []}
+      />
     </div>
+  );
+}
+
+function PastaGrupo({ nome, itens, semGrupo, aberta, onCompetenciaGrupo, children }: {
+  nome: string; itens: { empresa: EmpresaDP; comps: Competencia[] }[]; semGrupo: boolean; aberta: boolean;
+  onCompetenciaGrupo: () => void; children: React.ReactNode;
+}) {
+  const [aberto, setAberto] = useState(aberta);
+  const todas = itens.flatMap((i) => i.comps);
+  const aguardando = todas.filter((c) => c.status === "enviado" || c.status === "reaberto").length;
+  const Icone = aberto ? FolderOpen : Folder;
+  return (
+    <Collapsible open={aberto || aberta} onOpenChange={setAberto} className="rounded-lg border bg-card">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+        <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-3 text-left">
+          <Icone className={`h-5 w-5 shrink-0 ${semGrupo ? "text-muted-foreground" : "text-primary"}`} />
+          <span className="min-w-0">
+            <span className="block truncate font-semibold">{nome}</span>
+            <span className="text-xs text-muted-foreground">
+              {itens.length} empresa(s) · {todas.length} competência(s){aguardando ? ` · ${aguardando} aguardando cliente` : ""}
+            </span>
+          </span>
+          <ChevronDown className={`ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform ${aberto || aberta ? "rotate-180" : ""}`} />
+        </CollapsibleTrigger>
+        {!semGrupo && (
+          <Button size="sm" variant="outline" onClick={onCompetenciaGrupo}><Copy className="mr-1 h-3.5 w-3.5" />Competência do grupo</Button>
+        )}
+      </div>
+      <CollapsibleContent className="border-t p-4">{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function EmpresaCard({ empresa, lista, modulo, isAdmin, onAbrir, onNova, onGrupo }: {
+  empresa: EmpresaDP; lista: Competencia[]; modulo: ModuloFolha; isAdmin: boolean;
+  onAbrir: (id: string) => void; onNova: () => void; onGrupo: () => void;
+}) {
+  const [todas, setTodas] = useState(false);
+  const visiveis = todas ? lista : lista.slice(0, 8);
+  return (
+    <Card>
+      <CardContent className="p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><Building2 className="h-5 w-5" /></div>
+            <div className="min-w-0">
+              <h2 className="truncate font-semibold leading-tight">{empresa.razao_social}</h2>
+              <p className="text-xs text-muted-foreground">
+                Cód. Domínio {empresa.codigo_dominio || "—"} · CNPJ {empresa.cnpj || "—"} ·{" "}
+                <button type="button" className="inline-flex items-center gap-0.5 underline-offset-2 hover:text-primary hover:underline" onClick={onGrupo} title="Alterar grupo econômico">
+                  Grupo: {empresa.grupo_economico || "nenhum"}<Pencil className="h-3 w-3" />
+                </button>
+              </p>
+            </div>
+          </div>
+          <Button size="sm" variant="outline" onClick={onNova}><Plus className="mr-1 h-3.5 w-3.5" />Competência</Button>
+        </div>
+        <div className="mt-4 space-y-1.5">
+          {visiveis.map((c) => (
+            <button key={c.id} type="button" onClick={() => onAbrir(c.id)}
+              className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-sm transition hover:border-primary">
+              <span className="min-w-0 text-left">
+                <span className="font-medium">{rotulo(c)}</span>
+                {isAdmin && c.criado_por_email && <span className="block truncate text-xs text-muted-foreground">{c.criado_por_email}</span>}
+              </span>
+              <span className="flex items-center gap-2">
+                {modulo === "variaveis" && <Badge variant="outline" className={STATUS_FOLHA[c.status]?.cls}>{STATUS_FOLHA[c.status]?.label ?? c.status}</Badge>}
+                <ChevronRight className="h-4 w-4 text-muted-foreground" />
+              </span>
+            </button>
+          ))}
+          {lista.length > 8 && (
+            <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => setTodas((t) => !t)}>
+              {todas ? "Mostrar só as mais recentes" : `Ver histórico completo (+${lista.length - 8})`}
+            </Button>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Cria a competência do mês para todas as empresas (e setores) do grupo, copiando a anterior de cada uma. */
+function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: {
+  grupo: string | null; onClose: () => void; modulo: ModuloFolha; empresas: EmpresaDP[]; competencias: Competencia[];
+}) {
+  const qc = useQueryClient();
+  const { ownerUserId } = useAuth();
+  const [comp, setComp] = useState("");
+  const [marcados, setMarcados] = useState<Set<string>>(new Set());
+  const [salvando, setSalvando] = useState(false);
+
+  // Uma linha por empresa + setor já usado (ou sem setor, se a empresa nunca teve)
+  const alvos = useMemo(() => empresas.flatMap((e) => {
+    const daEmpresa = competencias.filter((c) => c.empresa_id === e.id);
+    const setores = [...new Set(daEmpresa.map((c) => c.departamento))];
+    return (setores.length ? setores : [""]).map((setor) => ({
+      chave: `${e.id}|${setor}`, empresa: e, setor,
+      ultima: daEmpresa.filter((c) => c.departamento === setor).sort(ordenar)[0] as Competencia | undefined,
+    }));
+  }).sort((a, b) => a.empresa.razao_social.localeCompare(b.empresa.razao_social) || a.setor.localeCompare(b.setor)), [empresas, competencias]);
+  const existe = (a: (typeof alvos)[number], mes: string) =>
+    competencias.some((c) => c.empresa_id === a.empresa.id && c.departamento === a.setor && c.competencia === mes);
+
+  const abrir = (o: boolean) => {
+    if (!o) { onClose(); return; }
+  };
+  // Ao abrir: sugere o mês seguinte ao mais recente do grupo
+  const [grupoIniciado, setGrupoIniciado] = useState<string | null>(null);
+  if (grupo && grupoIniciado !== grupo) {
+    const maisRecente = alvos.map((a) => a.ultima).filter(Boolean).sort((a, b) => ordenar(a!, b!))[0];
+    const mes = proximaCompetencia(maisRecente?.competencia);
+    setGrupoIniciado(grupo);
+    setComp(mes);
+    setMarcados(new Set(alvos.filter((a) => !existe(a, mes)).map((a) => a.chave)));
+  }
+  if (!grupo && grupoIniciado) setGrupoIniciado(null);
+
+  async function criar() {
+    if (!competenciaValida(comp)) { toast.error("Competência inválida. Use MM/AAAA."); return; }
+    const escolhidos = alvos.filter((a) => marcados.has(a.chave) && !existe(a, comp));
+    if (!escolhidos.length) { toast.error("Nenhuma empresa marcada (ou todas já têm essa competência)."); return; }
+    setSalvando(true);
+    let criadas = 0;
+    const falhas: string[] = [];
+    try {
+      for (const a of escolhidos) {
+        const { data: c, error } = await db.from("dp_folha_competencias")
+          .insert({ escritorio_id: ownerUserId, empresa_id: a.empresa.id, modulo, competencia: comp, departamento: a.setor }).select("id").single();
+        if (error) { falhas.push(`${a.empresa.razao_social}${a.setor ? ` · ${a.setor}` : ""}: ${error.message}`); continue; }
+        if (a.ultima) {
+          const [{ data: rubs }, { data: funcs }] = await Promise.all([
+            db.from("dp_folha_rubricas").select("nome, codigo, posicao").eq("competencia_id", a.ultima.id),
+            db.from("dp_folha_funcionarios").select("tipo_calculo, codigo, nome, posicao").eq("competencia_id", a.ultima.id),
+          ]);
+          if (rubs?.length) await db.from("dp_folha_rubricas").insert(rubs.map((r) => ({ ...r, competencia_id: c.id })));
+          if (funcs?.length) await db.from("dp_folha_funcionarios").insert(funcs.map((f) => ({ ...f, competencia_id: c.id })));
+        } else if (modulo === "vr") {
+          await db.from("dp_folha_rubricas").insert({ competencia_id: c.id, nome: "VALE REFEIÇÃO", codigo: "0253", posicao: 0 });
+        }
+        criadas++;
+      }
+      if (falhas.length) toast.error(`${falhas.length} não criada(s)`, { description: falhas.slice(0, 3).join(" · ") });
+      if (criadas) toast.success(`${criadas} competência(s) ${comp} criada(s) no grupo ${grupo}`);
+      qc.invalidateQueries({ queryKey: ["dp-competencias", modulo] });
+      if (!falhas.length) onClose();
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  return (
+    <Dialog open={!!grupo} onOpenChange={abrir}>
+      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
+        <DialogHeader><DialogTitle>Competência do grupo {grupo}</DialogTitle></DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label>Competência (MM/AAAA)</Label>
+            <Input value={comp} onChange={(e) => {
+              const mes = e.target.value;
+              setComp(mes);
+              if (competenciaValida(mes)) setMarcados(new Set(alvos.filter((a) => !existe(a, mes)).map((a) => a.chave)));
+            }} placeholder="12/2026" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-medium">Empresas do grupo</p>
+            <p className="text-xs text-muted-foreground">Cada uma é criada copiando funcionários e rubricas da sua competência anterior (mesmo setor).</p>
+            <div className="mt-2 max-h-72 overflow-y-auto rounded-md border">
+              {alvos.map((a) => {
+                const ja = competenciaValida(comp) && existe(a, comp);
+                return (
+                  <label key={a.chave} className={`flex items-center gap-3 border-b px-3 py-2 text-sm last:border-b-0 ${ja ? "opacity-60" : "cursor-pointer hover:bg-muted/50"}`}>
+                    <Checkbox disabled={ja} checked={!ja && marcados.has(a.chave)} onCheckedChange={() => setMarcados((m) => {
+                      const s = new Set(m); if (s.has(a.chave)) s.delete(a.chave); else s.add(a.chave); return s;
+                    })} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{a.empresa.razao_social}{a.setor ? ` · ${a.setor}` : ""}</span>
+                      <span className="text-xs text-muted-foreground">{ja ? "já existe" : a.ultima ? `copia de ${a.ultima.competencia}` : "planilha em branco"}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+          <Button className="w-full" onClick={criar} disabled={salvando}>
+            {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Criar {[...marcados].filter((k) => alvos.some((a) => a.chave === k && !existe(a, comp))).length} competência(s)
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

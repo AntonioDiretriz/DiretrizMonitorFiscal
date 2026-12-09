@@ -9,13 +9,15 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { CelulaValor } from "@/components/dp/CelulaValor";
 import { PublicShell } from "@/components/dp/PublicShell";
 import { db } from "@/lib/dp/db";
 import { clientePodeEditar, fmtMoeda } from "@/lib/dp/folha";
 
 type Portal = {
-  competencia: string; departamento?: string; status: string; submitted_at: string | null;
+  competencia: string; departamento?: string; email_sugerido?: string | null; status: string; submitted_at: string | null;
   empresa: { nome: string; cnpj: string | null; codigo: string | null };
   rubricas: { id: string; nome: string; codigo: string }[];
   funcionarios: { id: string; nome: string; codigo: string }[];
@@ -28,6 +30,7 @@ export default function PortalFolha() {
   const qc = useQueryClient();
   const key = ["dp-portal", token];
   const [salvando, setSalvando] = useState(0);
+  const [emailCliente, setEmailCliente] = useState<string | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: key,
@@ -124,10 +127,15 @@ export default function PortalFolha() {
                 <AlertDialogTitle>Confirmar envio?</AlertDialogTitle>
                 <AlertDialogDescription>Depois de confirmar, os valores ficam travados e não poderão mais ser alterados por aqui.</AlertDialogDescription>
               </AlertDialogHeader>
+              <div className="space-y-1.5">
+                <Label htmlFor="portal-email">Receber o comprovante no e-mail <span className="font-normal text-muted-foreground">(opcional)</span></Label>
+                <Input id="portal-email" type="email" placeholder="seu@email.com.br"
+                  value={emailCliente ?? data.email_sugerido ?? ""} onChange={(e) => setEmailCliente(e.target.value)} />
+              </div>
               <AlertDialogFooter>
                 <AlertDialogCancel>Voltar</AlertDialogCancel>
                 <AlertDialogAction onClick={async () => {
-                  const { error } = await db.rpc("dp_portal_confirmar", { p_token: token });
+                  const { error } = await db.rpc("dp_portal_confirmar", { p_token: token, p_email: (emailCliente ?? data.email_sugerido ?? "").trim() || null });
                   if (error) { toast.error(error.message); return; }
                   toast.success("Enviado para a Diretriz!");
                   qc.invalidateQueries({ queryKey: key });

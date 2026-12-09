@@ -20,3 +20,6 @@ verify_jwt = false
 
 [functions.avisar-folha-preenchida]
 verify_jwt = false
+
+[functions.alertar-rotinas-atrasadas]
+verify_jwt = false

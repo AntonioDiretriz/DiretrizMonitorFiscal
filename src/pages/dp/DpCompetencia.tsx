@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, Copy, Download, Eye, Loader2, Lock, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowLeft, Copy, Download, Eye, Loader2, Lock, Mail, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -98,6 +99,22 @@ export default function DpCompetencia() {
     refresh(); qc.invalidateQueries({ queryKey: ["dp-empresas"] });
   };
 
+  const reenviarAvisos = async () => {
+    const { data: r, error } = await supabase.functions.invoke("avisar-folha-preenchida", { body: { competencia_id: id, reenviar: true } });
+    let msg = (r as { erro?: string } | null)?.erro;
+    if (error && !msg) {
+      try { msg = (await (error as { context?: Response }).context?.json())?.erro; } catch { /* sem corpo */ }
+      msg = msg ?? (/not found|404/i.test(error.message) ? "A função avisar-folha-preenchida não está publicada." : error.message);
+    }
+    if (msg) toast.error("Aviso não enviado", { description: msg });
+    else {
+      const res = r as { equipe?: string[]; cliente?: string[]; aviso?: string };
+      toast.success("Avisos enviados", { description: [...(res.equipe ?? []), ...(res.cliente ?? [])].join(", ") || undefined });
+      if (res.aviso) toast.warning(res.aviso);
+    }
+    refresh();
+  };
+
   const editarSetor = async () => {
     const novo = window.prompt("Setor / departamento do cliente (deixe vazio para nenhum)", comp.departamento ?? "");
     if (novo === null || novo.trim().toUpperCase() === (comp.departamento ?? "")) return;
@@ -156,6 +173,19 @@ export default function DpCompetencia() {
               <Badge variant="outline" className={STATUS_FOLHA[comp.status]?.cls}>{STATUS_FOLHA[comp.status]?.label ?? comp.status}</Badge>
               {comp.submitted_at && <span>Confirmado pelo cliente em {new Date(comp.submitted_at).toLocaleString("pt-BR")}</span>}
               {comp.enviado_por_email && <span>· Enviado por {comp.enviado_por_email}</span>}
+            </div>
+          )}
+          {!vr && comp.submitted_at && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Mail className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className={comp.aviso_preenchido_em ? "text-emerald-700" : "text-muted-foreground"}>
+                Equipe {comp.aviso_preenchido_em ? `avisada em ${new Date(comp.aviso_preenchido_em).toLocaleString("pt-BR")}` : "não avisada"}
+              </span>
+              <span className={comp.cliente_aviso_em ? "text-emerald-700" : "text-muted-foreground"}>
+                · Cliente {comp.cliente_aviso_em ? `recebeu comprovante${comp.cliente_email ? ` (${comp.cliente_email})` : ""}` : "sem comprovante"}
+              </span>
+              {comp.aviso_erro && <span className="text-destructive">· Erro: {comp.aviso_erro}</span>}
+              <Button size="sm" variant="link" className="h-auto p-0 text-xs" onClick={reenviarAvisos}>Reenviar avisos</Button>
             </div>
           )}
         </div>
