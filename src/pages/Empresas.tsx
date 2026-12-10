@@ -379,7 +379,6 @@ export default function Empresas() {
 
   const [empresas,   setEmpresas]   = useState<Tables<"empresas">[]>([]);
   const [sociosMap,  setSociosMap]  = useState<Record<string, Socio[]>>({});
-  const [contasMap,  setContasMap]  = useState<Record<string, { banco: string; conta: string | null }[]>>({});
   const [search,     setSearch]     = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [form,       setForm]       = useState(EMPTY_FORM);
@@ -587,22 +586,13 @@ export default function Empresas() {
 
     if (data && data.length > 0) {
       const ids = data.map(e => e.id);
-      const [{ data: sd }, { data: cbd }] = await Promise.all([
-        (supabase as any).from("socios").select("*").in("empresa_id", ids),
-        (supabase as any).from("contas_bancarias").select("id, empresa_id, banco, conta").in("empresa_id", ids).order("banco"),
-      ]);
+      const { data: sd } = await (supabase as any).from("socios").select("*").in("empresa_id", ids);
       const map: Record<string, Socio[]> = {};
       for (const s of sd ?? []) {
         if (!map[s.empresa_id]) map[s.empresa_id] = [];
         map[s.empresa_id].push({ nome: s.nome, cpf: s.cpf || "", data_nascimento: s.data_nascimento || "", email: s.email || "", cargo: s.cargo || "" });
       }
       setSociosMap(map);
-      const cbMap: Record<string, { banco: string; conta: string | null }[]> = {};
-      for (const c of cbd ?? []) {
-        if (!cbMap[c.empresa_id]) cbMap[c.empresa_id] = [];
-        cbMap[c.empresa_id].push({ banco: c.banco, conta: c.conta });
-      }
-      setContasMap(cbMap);
     }
   }, [user, page, situacao]);
 
@@ -1734,7 +1724,6 @@ export default function Empresas() {
                 <TableHead>CNPJ</TableHead>
                 <TableHead>Regime</TableHead>
                 <TableHead>Sócios</TableHead>
-                <TableHead>Bancos</TableHead>
                 <TableHead>Contato</TableHead>
                 <TableHead>Situação</TableHead>
                 <TableHead className="w-12"></TableHead>
@@ -1791,23 +1780,6 @@ export default function Empresas() {
                       )}
                     </TableCell>
                     <TableCell className="text-sm">
-                      {(contasMap[emp.id] ?? []).length === 0 ? (
-                        <span className="text-muted-foreground">—</span>
-                      ) : (
-                        <div className="space-y-0.5">
-                          {(contasMap[emp.id] ?? []).slice(0, 2).map((cb, i) => (
-                            <div key={i} className="flex items-center gap-1.5 text-xs">
-                              <BankLogo banco={cb.banco} size={14} />
-                              <span className="truncate max-w-[120px]">{cb.banco}{cb.conta ? ` — ${cb.conta}` : ""}</span>
-                            </div>
-                          ))}
-                          {(contasMap[emp.id] ?? []).length > 2 && (
-                            <span className="text-xs text-muted-foreground">+{(contasMap[emp.id] ?? []).length - 2} mais</span>
-                          )}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-sm">
                       {emp.telefone && <div>{emp.telefone}</div>}
                       {emp.email_responsavel && <div className="text-xs text-muted-foreground truncate max-w-[160px]">{emp.email_responsavel}</div>}
                     </TableCell>
@@ -1851,7 +1823,7 @@ export default function Empresas() {
                 );
               }) : (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
+                  <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                     <Building2 className="mx-auto h-8 w-8 mb-2 opacity-40" />
                     {situacao === "inativas" ? "Nenhuma empresa inativa" : "Nenhuma empresa cadastrada"}
                   </TableCell>
