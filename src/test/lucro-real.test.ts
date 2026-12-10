@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calcularLucroReal, guiasLR, mesVazioLR, posicaoLR, type MesLR } from "@/lib/fiscal/lucro-real";
-import { REGRAS_FIXAS, calcularAno, mesVazio, type CampoEntrada, type TipoReceita } from "@/lib/fiscal/lucro-presumido";
+import { calcularAno, mesVazio, type RegraSalva, type TipoReceita } from "@/lib/fiscal/lucro-presumido";
 
 const ano = (lucros: number[], extra: Partial<MesLR>[] = []) =>
   Array.from({ length: 12 }, (_, i): MesLR => ({ ...mesVazioLR(), lucro: lucros[i] ?? null, ...extra[i] }));
@@ -76,12 +76,31 @@ describe("Tipos de receita (Lucro Presumido)", () => {
   });
 });
 
-it("a regra exibida nas receitas fixas é a que o cálculo aplica", () => {
-  for (const [campo, regra] of Object.entries(REGRAS_FIXAS)) {
-    const r = calcularAno([{ ...mesVazio(), [campo as CampoEntrada]: 1000 }], 0.03);
-    const t = r.trimestral[0], m = r.mensal[0];
-    expect(regra, campo).toContain(`IRPJ ${t.baseIr / 10}% · CSLL ${t.baseCsll / 10}%`);
-    const com = regra.split(" · sem ")[0];
-    expect([com.includes("PIS"), com.includes("COFINS"), com.includes("ISS")], campo).toEqual([m.pis > 0, m.cofins > 0, m.iss > 0]);
-  }
+describe("Regras por empresa e por mês", () => {
+  const regra = (p: Partial<RegraSalva>): RegraSalva => ({ id: "r", empresa_id: "e", receita: "rec_monofasico", inicio: "2026-04", presuncao_irpj: 0.08, presuncao_csll: 0.12, aliquota_pis: 0.00065, aliquota_cofins: 0.003, aliquota_iss: 0, ...p });
+  // Planilha "VILLE MARAGOGI 2026", linhas 4, 5, 6, 49, 55 e 61
+  const merc = [252799.45, 131222.15, 131092.25, 124795.8, 48452.6, 2529.6], mono = [35601, 17966.5, 20892, 16694, 7891, 579], serv = [1583830.16, 856691.53, 647653.33, 543239.05, 259137.88, 2298.24];
+  const meses = merc.map((m, i) => ({ ...mesVazio(), rec_mercadorias: m, rec_monofasico: mono[i], rec_servicos: serv[i] }));
+  const r = calcularAno(meses, 0.035, [], [], { ano: 2026, regras: [regra({}), regra({ receita: "rec_servicos", inicio: "2026-01", presuncao_irpj: 0.32, presuncao_csll: 0.32, aliquota_pis: 0.0065, aliquota_cofins: 0.03, aliquota_iss: 0.03 }), regra({ receita: "rec_servicos", inicio: "2026-03", presuncao_irpj: 0.32, presuncao_csll: 0.32, aliquota_pis: 0.0065, aliquota_cofins: 0.03, aliquota_iss: null })] });
+  it("Ville Maragogi: PIS e COFINS iguais à planilha de janeiro a junho", () => {
+    [11938.09, 6421.44, 5061.85, 4353.08, 2004.47, 31.76].forEach((v, i) => expect(r.mensal[i].pis).toBeCloseTo(v, 1));
+    [55098.89, 29637.41, 23362.37, 20091.13, 9251.39, 146.57].forEach((v, i) => expect(r.mensal[i].cofins).toBeCloseTo(v, 1));
+  });
+  it("ISS muda no mês definido e volta ao da empresa quando a regra deixa em branco", () => {
+    expect(r.mensal[0].iss).toBeCloseTo(47514.9, 1);
+    expect(r.mensal[2].iss).toBeCloseTo(22667.87, 1);
+  });
+  it("regra da empresa vence a geral", () => {
+    const x = calcularAno([{ ...mesVazio(), rec_servicos: 1000 }], 0.05, [], [], { ano: 2026, regras: [regra({ receita: "rec_servicos", inicio: "2026-01", aliquota_iss: 0.02 }), regra({ empresa_id: null, receita: "rec_servicos", inicio: "2026-01", aliquota_iss: 0.04 })] });
+    expect(x.mensal[0].iss).toBeCloseTo(20, 2);
+  });
+  it("acréscimo da LC 224: IRPJ desde jan/2026; CSLL só se ligada e desde abr/2026", () => {
+    const m = [0, 0, 0, 2_250_000].map((v, i) => ({ ...mesVazio(), rec_servicos: i === 0 ? 2_250_000 : v }));
+    const t = (cfg: object) => calcularAno(m, 0.03, [], [], cfg).trimestral;
+    expect(t({ ano: 2026, majoraCsll: true }).slice(0, 2).map((x) => Math.round(x.baseCsll))).toEqual([720000, 752000]);
+    expect(Math.round(t({ ano: 2026 })[1].baseCsll)).toBe(720000);
+    expect(Math.round(t({ ano: 2026 })[0].baseIr)).toBe(752000);
+    expect(Math.round(t({ ano: 2025 })[0].baseIr)).toBe(720000);
+    expect(Math.round(t({ ano: 2026, majoraIrpj: false })[0].baseIr)).toBe(720000);
+  });
 });

@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { ArrowLeft, CheckCircle2, FileDown, FileUp, Loader2, Save } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { CelulaNumero, Kpi, Painel } from "@/components/fiscal/ApuracaoUI";
+import { AvisoPendencias, LinhaFechamento } from "@/components/fiscal/Fechamento";
+import { mudouDepois, useFechamentos } from "@/lib/fiscal/fechamento";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -64,6 +66,7 @@ function Apuracao({ empresaId, ano }: { empresaId: string; ano: number }) {
     },
   });
 
+  const fech = useFechamentos("lr", empresaId, ano);
   const [meses, setMeses] = useState<MesLR[]>(() => Array.from({ length: 12 }, mesVazioLR));
   const [saldos, setSaldos] = useState<SaldosLR>({ prejuizo: 0, baseNegativa: 0 });
   const [alterado, setAlterado] = useState(false);
@@ -101,8 +104,8 @@ function Apuracao({ empresaId, ano }: { empresaId: string; ano: number }) {
     return () => clearTimeout(t);
   }, [alterado, meses, saldos]);
 
-  if (dados.isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
-  if (dados.error || !dados.data) return <p className="text-sm text-destructive">Não foi possível carregar a apuração. Verifique se a migração do Lucro Real foi aplicada.</p>;
+  if (dados.isLoading || fech.carregando) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
+  if (dados.error || fech.erro || !dados.data) return <p className="text-sm text-destructive">Não foi possível carregar a apuração. Verifique se a migração do Lucro Real foi aplicada.</p>;
   const { empresa } = dados.data;
 
   const editar = (i: number, k: CampoLR, v: number | null) => {
@@ -117,7 +120,7 @@ function Apuracao({ empresaId, ano }: { empresaId: string; ano: number }) {
       if (p.ano && p.ano !== ano) { toast.error(`A planilha é de ${p.ano}. Abra a apuração de ${p.ano} para importar.`); return; }
       const temDados = meses.some((m) => m.lucro !== null);
       if (!window.confirm(`Importar a planilha de "${p.empresa || "empresa não identificada"}" para ${empresa.razao_social}, ${ano}?${temDados ? " Os lançamentos atuais serão substituídos." : ""}`)) return;
-      setMeses(p.meses); setSaldos(p.saldos); setAlterado(true);
+      setMeses((ms) => p.meses.map((n, i) => (fech.fechados.has(i) ? ms[i] : n))); setSaldos(p.saldos); setAlterado(true);
       toast.success("Planilha importada. Salvando…");
     } catch (e) {
       toast.error("Não foi possível ler a planilha", { description: e instanceof Error ? e.message : undefined });
@@ -136,6 +139,14 @@ function Apuracao({ empresaId, ano }: { empresaId: string; ano: number }) {
   };
 
   const guias = guiasLR(r, ano);
+  const valoresDoMes = (m: number): Record<string, number> => Object.fromEntries(guias.filter((g) => g.mes === m).map((g) => [g.tributo, Math.round(g.valor * 100) / 100]));
+  const encerrar = async (ms: number[]) => {
+    const semLucro = ms.filter((m) => meses[m].lucro === null);
+    if (semLucro.length) { toast.error(`Informe o lucro de ${semLucro.map((m) => MESES[m]).join(", ")} antes de encerrar.`); return; }
+    if (alterado && !(await salvar())) return;
+    await fech.encerrar(ms, valoresDoMes);
+  };
+  const divergentes = [...fech.fechados].sort((a, b) => a - b).filter((m) => mudouDepois(fech.porMes.get(m), valoresDoMes(m)).length);
   const pos = posicaoLR(r);
   const ult = r[r.length - 1];
   const mesAtual = r.length ? MESES[r.length - 1] : "—";
@@ -169,6 +180,9 @@ function Apuracao({ empresaId, ano }: { empresaId: string; ano: number }) {
         </div>
       </div>
 
+      <AvisoPendencias ano={ano} fechados={fech.fechados} onEncerrarTodos={encerrar} />
+      {divergentes.length > 0 && <p className="rounded-lg border border-amber-500 bg-amber-500/10 px-4 py-3 text-sm"><b>O imposto mudou depois do encerramento</b> em {divergentes.map((m) => MESES[m]).join(", ")}. Confira e, se estiver certo, reabra e encerre de novo.</p>}
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi titulo="Lucro acumulado" valor={brl(ult?.lucroAcumulado ?? 0)} detalhe={r.length ? `Jan a ${mesAtual}` : "Informe o lucro de janeiro"} />
         <Kpi titulo={`A recolher de ${mesAtual}`} valor={brl(doMes)} destaque detalhe={r.length && doMes === 0 ? "Pagamento suspenso pelo balancete" : "IRPJ + CSLL"} />
@@ -200,12 +214,13 @@ function Apuracao({ empresaId, ano }: { empresaId: string; ano: number }) {
               <table className="w-full text-sm">
                 <CabecalhoMeses titulo="Lançamento" />
                 <tbody>
+                  <LinhaFechamento ano={ano} fechados={fech.fechados} onEncerrar={(m) => encerrar([m])} onReabrir={fech.reabrir} />
                   {CAMPOS_LR.map((c) => (
                     <Fragment key={c.key}>
                       {"grupo" in c && <LinhaGrupo titulo={c.grupo} colunas={13} />}
                       <tr className="border-t">
                         <td className="sticky left-0 z-10 bg-card px-3 py-1.5">{c.label}</td>
-                        {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${c.label}, ${MESES[i]}`} valor={m[c.key]} onChange={(v) => editar(i, c.key, v)} /></td>)}
+                        {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${c.label}, ${MESES[i]}`} valor={m[c.key]} travada={fech.fechados.has(i)} onChange={(v) => editar(i, c.key, v)} /></td>)}
                       </tr>
                     </Fragment>
                   ))}

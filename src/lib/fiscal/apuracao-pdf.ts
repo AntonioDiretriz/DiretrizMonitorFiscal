@@ -1,15 +1,15 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { MESES, brl, calcularAno, guiasDoAno, num, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita } from "./lucro-presumido";
+import { MESES, brl, calcularAno, guiasDoAno, num, type ConfigLP, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita } from "./lucro-presumido";
 
 const NAVY: [number, number, number] = [16, 20, 61];
 const RED: [number, number, number] = [237, 50, 55];
 
-type Dados = { empresa: { razao_social: string; cnpj: string | null }; ano: number; aliquotaIss: number; meses: MesEntrada[]; tipos?: TipoReceita[]; extras?: ReceitasTipo[] };
+type Dados = { empresa: { razao_social: string; cnpj: string | null }; ano: number; aliquotaIss: number; meses: MesEntrada[]; tipos?: TipoReceita[]; extras?: ReceitasTipo[]; cfg?: ConfigLP };
 
 /** Relatório do cliente (A4) — usa exatamente o mesmo cálculo exibido na tela. */
 export function gerarRelatorioApuracao(d: Dados) {
-  const r = calcularAno(d.meses, d.aliquotaIss, d.tipos, d.extras);
+  const r = calcularAno(d.meses, d.aliquotaIss, d.tipos, d.extras, d.cfg);
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const W = doc.internal.pageSize.getWidth();
   const M = 14;
@@ -101,7 +101,7 @@ export function gerarRelatorioApuracao(d: Dados) {
     ["Outras receitas", "outrasReceitas"], ["Base de cálculo presumida do IR", "baseIr", true],
     ["IRPJ 15%", "irpj15"], ["Adicional IR 10%", "adicional10"], ["Total IR", "totalIr"], ["PERSE IR", "perseIr"], ["Retenção IR", "retencaoIr"],
     ["IRPJ a pagar · DARF 2089", "irPagar", true],
-    ["Presunção CSLL 12% - Mercadorias", "csllMercadorias"], ["Presunção CSLL 32% - Serviços", "csllServicos"], ...outros(["Presunção CSLL - Outras", "csllOutros"]),
+    ["Presunção CSLL - Mercadorias", "csllMercadorias"], ["Presunção CSLL - Serviços", "csllServicos"], ...outros(["Presunção CSLL - Outras", "csllOutros"]),
     ["Base de cálculo presumida da CSLL", "baseCsll", true], ["CSLL 9%", "csll9"], ["PERSE CSLL", "perseCsll"], ["Retenção CSLL", "retencaoCsll"],
     ["CSLL a pagar · DARF 2372", "csllPagar", true],
   ];
@@ -142,8 +142,8 @@ export function gerarRelatorioApuracao(d: Dados) {
       ["Serviços", (i) => d.meses[i]?.rec_servicos ?? 0], ["Receita Exterior", (i) => d.meses[i]?.rec_exterior ?? 0],
       ...(d.tipos ?? []).map((t): [string, (i: number) => number] => [t.nome, (i) => d.extras?.[i]?.[t.id] ?? 0]),
       ["Total receitas", (i) => r.mensal[i].totalReceitas, true],
-      ["PIS 0,65% · DARF 8109", (i) => r.mensal[i].pis, true], ["COFINS 3% · DARF 2172", (i) => r.mensal[i].cofins, true],
-      [`ISS ${(d.aliquotaIss * 100).toLocaleString("pt-BR")}%`, (i) => r.mensal[i].iss, true],
+      ["PIS · DARF 8109", (i) => r.mensal[i].pis, true], ["COFINS · DARF 2172", (i) => r.mensal[i].cofins, true],
+      ["ISS", (i) => r.mensal[i].iss, true],
     ];
     autoTable(doc, {
       startY: yy,

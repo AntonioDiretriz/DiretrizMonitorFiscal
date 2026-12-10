@@ -9,9 +9,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { db } from "@/lib/dp/db";
 import { brl, calcularAno } from "@/lib/fiscal/lucro-presumido";
-import { calcularEmpresaLP, carregarApuracoesLP } from "@/lib/fiscal/dados";
+import { calcularEmpresaLP, carregarApuracoesLP, carregarFechamentos } from "@/lib/fiscal/dados";
+import { mesesPendentes } from "@/lib/fiscal/fechamento";
+import { MesesSituacao } from "@/components/fiscal/Fechamento";
+import { useAuth } from "@/contexts/AuthContext";
+import { combinaBusca } from "@/lib/busca";
 
-type Empresa = { id: string; razao_social: string; cnpj: string; regime_tributario: string | null; aliquota_iss: number | null };
+type Empresa = { id: string; razao_social: string; cnpj: string; regime_tributario: string | null; aliquota_iss: number | null; responsavel_fiscal_id: string | null };
 
 export default function ApuracaoLP() {
   const navigate = useNavigate();
@@ -19,11 +23,14 @@ export default function ApuracaoLP() {
   const [ano, setAno] = useState(anoAtual);
   const [busca, setBusca] = useState("");
   const [todas, setTodas] = useState(false);
+  const [soPendentes, setSoPendentes] = useState(false);
+  const [soMinhas, setSoMinhas] = useState(false);
+  const { perfilId } = useAuth();
 
   const empresas = useQuery({
     queryKey: ["fiscal-empresas"],
     queryFn: async () => {
-      const { data, error } = await db.from("empresas").select("id, razao_social, cnpj, regime_tributario, aliquota_iss").eq("ativa", true).order("razao_social");
+      const { data, error } = await db.from("empresas").select("id, razao_social, cnpj, regime_tributario, aliquota_iss, responsavel_fiscal_id").eq("ativa", true).order("razao_social");
       if (error) throw error;
       return (data ?? []) as Empresa[];
     },
@@ -34,6 +41,13 @@ export default function ApuracaoLP() {
     queryFn: () => carregarApuracoesLP(ano),
   });
 
+  const fechamentos = useQuery({ queryKey: ["fiscal-fechamentos", "lp", ano, "todas"], queryFn: () => carregarFechamentos("lp", ano) });
+  const fechadosDe = useMemo(() => {
+    const m = new Map<string, Set<number>>();
+    for (const f of fechamentos.data ?? []) m.set(f.empresa_id, (m.get(f.empresa_id) ?? new Set<number>()).add(f.mes - 1));
+    return (id: string) => m.get(id) ?? new Set<number>();
+  }, [fechamentos.data]);
+
   const totais = useMemo(() => {
     const out = new Map<string, ReturnType<typeof calcularAno>["totais"]>();
     for (const e of empresas.data ?? []) {
@@ -43,10 +57,12 @@ export default function ApuracaoLP() {
     return out;
   }, [lancamentos.data, empresas.data]);
 
-  const lista = (empresas.data ?? []).filter((e) =>
+  const doRegime = (empresas.data ?? []).filter((e) =>
     (todas || e.regime_tributario === "presumido" || (totais.has(e.id) && e.regime_tributario !== "real")) &&
-    (!busca || e.razao_social.toLowerCase().includes(busca.toLowerCase()) || e.cnpj.includes(busca)),
+    (!soMinhas || e.responsavel_fiscal_id === perfilId),
   );
+  const comPendencia = doRegime.filter((e) => mesesPendentes(ano, fechadosDe(e.id)).length > 0);
+  const lista = (soPendentes ? comPendencia : doRegime).filter((e) => combinaBusca(busca, e.razao_social, e.cnpj));
 
   return (
     <div className="space-y-6">
@@ -69,11 +85,21 @@ export default function ApuracaoLP() {
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
           <Switch checked={todas} onCheckedChange={setTodas} />Mostrar empresas de outros regimes
         </label>
+        <label className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Switch checked={soPendentes} onCheckedChange={setSoPendentes} />Só com mês em aberto
+        </label>
+        {perfilId && <label className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Switch checked={soMinhas} onCheckedChange={setSoMinhas} />Só as minhas
+        </label>}
       </div>
 
-      {empresas.isLoading || lancamentos.isLoading ? (
+      {!fechamentos.isLoading && !empresas.isLoading && comPendencia.length > 0 && (
+        <p role="status" className="rounded-lg bg-red-600 px-4 py-3 text-sm text-white"><b>{comPendencia.length} de {doRegime.length} empresas</b> têm mês de {ano} sem encerrar. Os meses em vermelho são os que faltam.</p>
+      )}
+
+      {empresas.isLoading || lancamentos.isLoading || fechamentos.isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
-      ) : lancamentos.error ? (
+      ) : lancamentos.error || fechamentos.error ? (
         <p className="text-sm text-destructive">Não foi possível carregar. Verifique se a migração da apuração foi aplicada.</p>
       ) : lista.length === 0 ? (
         <Card><CardContent className="p-12 text-center text-sm text-muted-foreground">
@@ -83,9 +109,10 @@ export default function ApuracaoLP() {
         <div className="grid gap-3 md:grid-cols-2">
           {lista.map((e) => {
             const t = totais.get(e.id);
+            const fechados = fechadosDe(e.id), faltam = mesesPendentes(ano, fechados).length;
             return (
               <button key={e.id} type="button" onClick={() => navigate(`/fiscal/apuracao-lp/${e.id}/${ano}`)}
-                className="flex items-center gap-4 rounded-lg border bg-card p-4 text-left transition hover:border-primary">
+                className={"flex items-center gap-4 rounded-lg border bg-card p-4 text-left transition hover:border-primary " + (faltam ? "border-red-600" : "border-emerald-600")}>
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><Building2 className="h-5 w-5" /></div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{e.razao_social}</p>
@@ -95,6 +122,8 @@ export default function ApuracaoLP() {
                   ) : (
                     <p className="mt-1 text-sm text-muted-foreground">Sem lançamentos em {ano}</p>
                   )}
+                  <span className="mt-2 block"><MesesSituacao ano={ano} fechados={fechados} /></span>
+                  <p className={"mt-1 text-xs font-medium " + (faltam ? "text-red-600" : "text-emerald-600")}>{faltam ? `${faltam} ${faltam === 1 ? "mês" : "meses"} sem encerrar` : "Em dia"}</p>
                 </div>
                 {e.regime_tributario !== "presumido" && <Badge variant="outline">{e.regime_tributario ?? "sem regime"}</Badge>}
                 <ChevronRight className="h-4 w-4 text-muted-foreground" />

@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { num } from "@/lib/fiscal/lucro-presumido";
 
 /** Célula numérica da grade. Vazio devolve null; texto inválido é descartado. */
-export function CelulaNumero({ valor, onChange, rotulo }: { valor: number | null; onChange: (v: number | null) => void; rotulo?: string }) {
+export function CelulaNumero({ valor, onChange, rotulo, travada }: { valor: number | null; onChange: (v: number | null) => void; rotulo?: string; travada?: boolean }) {
   const formatado = valor ? num(valor) : "";
   const [txt, setTxt] = useState(formatado);
   const [foco, setFoco] = useState(false);
@@ -17,7 +17,8 @@ export function CelulaNumero({ valor, onChange, rotulo }: { valor: number | null
   };
   return (
     <input
-      className="h-8 w-full rounded-md border border-transparent bg-transparent px-2 text-right tabular-nums outline-none hover:border-input focus:border-primary focus:bg-background"
+      className="h-8 w-full rounded-md border border-transparent bg-transparent px-2 text-right tabular-nums outline-none hover:border-input focus:border-primary focus:bg-background disabled:cursor-not-allowed disabled:border-transparent disabled:bg-emerald-600/10"
+      disabled={travada} title={travada ? "Mês encerrado. Reabra para alterar." : undefined}
       value={txt} aria-label={rotulo} inputMode="text"
       onFocus={() => setFoco(true)} onBlur={confirmar}
       onChange={(e) => setTxt(e.target.value)}

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, CheckCircle2, FileDown, FileUp, Loader2, Plus, Save, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, FileDown, FileUp, Loader2, Pencil, Plus, Save, SlidersHorizontal, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
 import { CelulaNumero, Kpi, Painel } from "@/components/fiscal/ApuracaoUI";
@@ -14,12 +14,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  CAMPOS_ENTRADA, MESES, REGRAS_FIXAS, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, regraDoTipo,
+  CAMPOS_ENTRADA, MESES, RECEITAS_FIXAS, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num,
   type Guia, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita,
 } from "@/lib/fiscal/lucro-presumido";
-import { carregarTipos, extrasVazios, montarExtras, montarMeses, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
+import { carregarRegras, carregarTipos, extrasVazios, montarConfig, montarExtras, montarMeses, type LinhaConfigLP, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
+import { mudouDepois, useFechamentos } from "@/lib/fiscal/fechamento";
+import { AvisoPendencias, LinhaFechamento } from "@/components/fiscal/Fechamento";
+import { RegrasDialog, TrechosRegra } from "@/components/fiscal/RegrasDialog";
+import { SimulacaoSimples } from "@/components/fiscal/SimulacaoSimples";
 
 const CORES = ["#10143D", "#ED3237", "#3B82F6", "#F59E0B", "#10B981"];
+
+const textoIss = (v: number | null) => String(Number((Number(v ?? 0.03) * 100).toFixed(4))).replace(".", ",");
 
 export default function ApuracaoLPEmpresa() {
   const { empresaId = "", ano: anoStr = "" } = useParams();
@@ -49,6 +55,18 @@ export default function ApuracaoLPEmpresa() {
     },
   });
   const tipos = useQuery({ queryKey: ["fiscal-tipos-receita"], queryFn: carregarTipos });
+  const regras = useQuery({ queryKey: ["fiscal-regras"], queryFn: carregarRegras });
+  const config = useQuery({
+    queryKey: ["fiscal-config-lp", empresaId],
+    queryFn: async () => {
+      const { data, error } = await db.from("fiscal_config_lp").select("empresa_id, majora_irpj, majora_csll").eq("empresa_id", empresaId).maybeSingle();
+      if (error) throw error;
+      return (data ?? null) as LinhaConfigLP | null;
+    },
+  });
+  const fech = useFechamentos("lp", empresaId, ano);
+  /** null = fechado; "" = lista de regras; id = direto na regra da receita */
+  const [regraAberta, setRegraAberta] = useState<string | null>(null);
 
   const [meses, setMeses] = useState<MesEntrada[]>(() => Array.from({ length: 12 }, mesVazio));
   const [extras, setExtras] = useState<ReceitasTipo[]>(extrasVazios);
@@ -64,13 +82,14 @@ export default function ApuracaoLPEmpresa() {
     setMeses(dados.data.meses);
     setExtras(dados.data.extras);
     setTiposUsados(dados.data.tiposUsados);
-    setIss(String(Number(dados.data.empresa.aliquota_iss ?? 0.03) * 100).replace(".", ","));
+    setIss(textoIss(dados.data.empresa.aliquota_iss));
     setAlterado(false); setStatus("salvo");
   }, [dados.data]);
 
   const aliq = (Number(iss.replace(",", ".")) || 0) / 100;
   const tiposEmpresa = useMemo(() => (tipos.data ?? []).filter((t) => tiposUsados.includes(t.id)), [tipos.data, tiposUsados]);
-  const r = useMemo(() => calcularAno(meses, aliq, tiposEmpresa, extras), [meses, aliq, tiposEmpresa, extras]);
+  const cfg = useMemo(() => montarConfig(ano, empresaId, regras.data ?? [], config.data), [ano, empresaId, regras.data, config.data]);
+  const r = useMemo(() => calcularAno(meses, aliq, tiposEmpresa, extras, cfg), [meses, aliq, tiposEmpresa, extras, cfg]);
 
   const salvar = async () => {
     if (!dados.data || !ownerUserId) return false;
@@ -87,8 +106,12 @@ export default function ApuracaoLPEmpresa() {
         if (eT) throw eT;
       }
       if (Math.abs(aliq - Number(dados.data.empresa.aliquota_iss ?? 0.03)) > 1e-9) {
-        const { error: e } = await db.from("empresas").update({ aliquota_iss: aliq }).eq("id", empresaId);
+        const { data: ok, error: e } = await db.from("empresas").update({ aliquota_iss: aliq }).eq("id", empresaId).select("id");
         if (e) throw e;
+        if (!ok?.length) {
+          setIss(textoIss(dados.data.empresa.aliquota_iss));
+          toast.warning("O ISS não foi alterado", { description: "Seu usuário não tem permissão para editar empresas. Os lançamentos foram salvos." });
+        }
       }
       qc.invalidateQueries({ queryKey: ["fiscal-apuracao-ano", ano] });
       qc.invalidateQueries({ queryKey: ["fiscal-empresas"] });
@@ -110,8 +133,8 @@ export default function ApuracaoLPEmpresa() {
     return () => clearTimeout(t);
   }, [alterado, meses, extras, tiposUsados, iss]);
 
-  if (dados.isLoading || tipos.isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
-  if (dados.error || tipos.error || !dados.data) return <p className="text-sm text-destructive">Não foi possível carregar a apuração. Verifique se a migração foi aplicada.</p>;
+  if (dados.isLoading || tipos.isLoading || regras.isLoading || config.isLoading || fech.carregando) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
+  if (dados.error || tipos.error || regras.error || config.error || fech.erro || !dados.data) return <p className="text-sm text-destructive">Não foi possível carregar a apuração. Verifique se a migração foi aplicada.</p>;
   const { empresa } = dados.data;
 
   const editar = (i: number, k: keyof MesEntrada, v: number | null) => {
@@ -125,6 +148,7 @@ export default function ApuracaoLPEmpresa() {
   const usarTipo = (t: TipoReceita) => { setTiposUsados((u) => (u.includes(t.id) ? u : [...u, t.id])); setAlterado(true); };
   const removerTipo = async (t: TipoReceita) => {
     const total = extras.reduce((s, e) => s + (e[t.id] || 0), 0);
+    if (extras.some((e, i) => e[t.id] && fech.fechados.has(i))) { toast.error(`"${t.nome}" tem valor em mês encerrado. Reabra o mês para remover.`); return; }
     if (total && !window.confirm(`Remover "${t.nome}" desta apuração? Os valores de ${ano} (${brl(total)}) serão apagados.`)) return;
     const { error } = await db.from("fiscal_receitas_tipo").delete().eq("empresa_id", empresaId).eq("ano", ano).eq("tipo_id", t.id);
     if (error) { toast.error(error.message); return; }
@@ -136,8 +160,8 @@ export default function ApuracaoLPEmpresa() {
   const importar = async (f: File) => {
     try {
       const { meses: novos } = await importarPlanilha(f);
-      setMeses(novos); setAlterado(true);
-      toast.success("Planilha importada. Salvando…");
+      setMeses((ms) => novos.map((n, i) => (fech.fechados.has(i) ? ms[i] : n))); setAlterado(true);
+      toast.success("Planilha importada. Salvando…", { description: fech.fechados.size ? "Os meses encerrados não foram alterados." : undefined });
     } catch {
       toast.error("Não foi possível ler a planilha.");
     }
@@ -147,7 +171,7 @@ export default function ApuracaoLPEmpresa() {
     if ((alterado || status === "erro") && !(await salvar())) { toast.error("Não foi possível salvar. O relatório não foi gerado."); return; }
     try {
       const { gerarRelatorioApuracao } = await import("@/lib/fiscal/apuracao-pdf");
-      gerarRelatorioApuracao({ empresa, ano, aliquotaIss: aliq, meses, tipos: tiposEmpresa, extras }).save(`Apuracao_LP_${empresa.razao_social.replace(/[^\w]+/g, "_")}_${ano}.pdf`);
+      gerarRelatorioApuracao({ empresa, ano, aliquotaIss: aliq, meses, tipos: tiposEmpresa, extras, cfg }).save(`Apuracao_LP_${empresa.razao_social.replace(/[^\w]+/g, "_")}_${ano}.pdf`);
       toast.success("Relatório gerado. Confira a pasta de downloads.");
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -174,6 +198,9 @@ export default function ApuracaoLPEmpresa() {
   const receitaTri = r.trimestral.map((t, i) => ({ tri: `${i + 1}º Tri`, Mercadorias: t.receitaMercadorias, Serviços: t.receitaServicos, Outras: t.receitaOutros }));
   const temOutros = r.trimestral.some((t) => t.receitaOutros);
   const guias = guiasDoAno(r, ano);
+  const valoresDoMes = (m: number): Record<string, number> => Object.fromEntries(guias.filter((g) => g.mes === m).map((g) => [g.tributo, Math.round(g.valor * 100) / 100]));
+  const encerrar = async (ms: number[]) => { if (alterado && !(await salvar())) return; await fech.encerrar(ms, valoresDoMes); };
+  const divergentes = [...fech.fechados].sort((a, b) => a - b).map((m) => ({ m, tributos: mudouDepois(fech.porMes.get(m), valoresDoMes(m)) })).filter((x) => x.tributos.length);
   const kfmt = (v: number) => (v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 0 }) + "k";
 
   return (
@@ -196,6 +223,7 @@ export default function ApuracaoLPEmpresa() {
             <Input className="h-8 w-14 border-0 px-1 shadow-none focus-visible:ring-0" value={iss} onChange={(e) => { setIss(e.target.value); setAlterado(true); }} />
           </div>
           <input ref={fileRef} type="file" accept=".xlsx,.xls" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importar(f); e.target.value = ""; }} />
+          <Button variant="outline" onClick={() => setRegraAberta("")}><SlidersHorizontal className="mr-2 h-4 w-4" />Regras</Button>
           <Button variant="outline" onClick={() => setTiposAberto(true)}><Plus className="mr-2 h-4 w-4" />Tipos de receita</Button>
           <Button variant="outline" onClick={() => fileRef.current?.click()}><FileUp className="mr-2 h-4 w-4" />Importar Excel</Button>
           <Button onClick={exportarPdf} disabled={status === "salvando"}><FileDown className="mr-2 h-4 w-4" />Relatório PDF</Button>
@@ -206,6 +234,13 @@ export default function ApuracaoLPEmpresa() {
           </span>
         </div>
       </div>
+
+      <AvisoPendencias ano={ano} fechados={fech.fechados} onEncerrarTodos={encerrar} />
+      {divergentes.length > 0 && (
+        <p className="rounded-lg border border-amber-500 bg-amber-500/10 px-4 py-3 text-sm">
+          <b>O imposto mudou depois do encerramento:</b> {divergentes.map((d) => `${MESES[d.m]} (${d.tributos.map((t) => `${t} era ${brl(fech.porMes.get(d.m)?.valores?.[t] ?? 0)}`).join(", ")})`).join("; ")}. Confira e, se estiver certo, reabra e encerre de novo.
+        </p>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi titulo="Receita total" valor={brl(r.totais.receita)} />
@@ -220,6 +255,7 @@ export default function ApuracaoLPEmpresa() {
           <TabsTrigger value="recolher">A recolher</TabsTrigger>
           <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
           <TabsTrigger value="tabela">Demonstrativos</TabsTrigger>
+          <TabsTrigger value="simulacao">Simulação Simples</TabsTrigger>
         </TabsList>
 
         <TabsContent value="lancamentos" className="mt-4">
@@ -233,11 +269,19 @@ export default function ApuracaoLPEmpresa() {
                   </tr>
                 </thead>
                 <tbody>
+                  <LinhaFechamento ano={ano} fechados={fech.fechados} onEncerrar={(m) => encerrar([m])} onReabrir={fech.reabrir} />
                   {CAMPOS_ENTRADA.map((c) => (
                     <Fragment key={c.key}>
                       <tr className="border-t">
-                        <td className="sticky left-0 z-10 bg-card px-3 py-1.5">{c.label}{REGRAS_FIXAS[c.key] && <span className="block text-xs text-muted-foreground">{REGRAS_FIXAS[c.key]}</span>}</td>
-                        {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${c.label}, ${MESES[i]}`} valor={m[c.key]} onChange={(v) => editar(i, c.key, v)} /></td>)}
+                        <td className="sticky left-0 z-10 bg-card px-3 py-1.5">
+                          {(RECEITAS_FIXAS as readonly string[]).includes(c.key) ? (
+                            <span className="flex items-center justify-between gap-2">
+                              <span>{c.label}<TrechosRegra receita={c.key} tipos={tiposEmpresa} iss={aliq} cfg={cfg} /></span>
+                              <BotaoRegra nome={c.label} onClick={() => setRegraAberta(c.key)} />
+                            </span>
+                          ) : c.label}
+                        </td>
+                        {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${c.label}, ${MESES[i]}`} valor={m[c.key]} travada={fech.fechados.has(i)} onChange={(v) => editar(i, c.key, v)} /></td>)}
                       </tr>
                       {c.key === "rec_exterior" && (
                         <>
@@ -245,11 +289,11 @@ export default function ApuracaoLPEmpresa() {
                             <tr key={t.id} className="border-t">
                               <td className="sticky left-0 z-10 bg-card px-3 py-1.5">
                                 <span className="flex items-center justify-between gap-2">
-                                  <span>{t.nome}<span className="block text-xs text-muted-foreground">{regraDoTipo(t)}</span></span>
-                                  <button type="button" className="text-muted-foreground hover:text-destructive" title={`Remover ${t.nome}`} aria-label={`Remover ${t.nome}`} onClick={() => removerTipo(t)}><X className="h-3.5 w-3.5" /></button>
+                                  <span>{t.nome}<TrechosRegra receita={t.id} tipos={tiposEmpresa} iss={aliq} cfg={cfg} /></span>
+                                  <span className="flex items-center gap-2"><BotaoRegra nome={t.nome} onClick={() => setRegraAberta(t.id)} /><button type="button" className="text-muted-foreground hover:text-destructive" title={`Remover ${t.nome}`} aria-label={`Remover ${t.nome}`} onClick={() => removerTipo(t)}><X className="h-3.5 w-3.5" /></button></span>
                                 </span>
                               </td>
-                              {extras.map((e, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${t.nome}, ${MESES[i]}`} valor={e[t.id] ?? 0} onChange={(v) => editarTipo(i, t.id, v)} /></td>)}
+                              {extras.map((e, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${t.nome}, ${MESES[i]}`} valor={e[t.id] ?? 0} travada={fech.fechados.has(i)} onChange={(v) => editarTipo(i, t.id, v)} /></td>)}
                             </tr>
                           ))}
                           <tr className="border-t">
@@ -326,10 +370,16 @@ export default function ApuracaoLPEmpresa() {
 
         <TabsContent value="tabela" className="mt-4 space-y-6">
           <TabelaTrimestral tri={r.trimestral} />
-          <TabelaMensal r={r} aliq={aliq} />
+          <TabelaMensal r={r} />
+        </TabsContent>
+
+        <TabsContent value="simulacao" className="mt-4">
+          <SimulacaoSimples empresaId={empresaId} ano={ano} meses={meses} extras={extras} iss={aliq} tipos={tiposEmpresa} cfg={cfg} />
         </TabsContent>
       </Tabs>
 
+      <RegrasDialog aberto={regraAberta !== null} receitaInicial={regraAberta || null} onOpenChange={(o) => { if (!o) setRegraAberta(null); }}
+        empresaId={empresaId} ano={ano} iss={aliq} tipos={tiposEmpresa} cfg={cfg} />
       <TiposReceitaDialog aberto={tiposAberto} onOpenChange={setTiposAberto} tipos={tipos.data ?? []} emUso={tiposUsados} onUsar={usarTipo} />
     </div>
   );
@@ -403,6 +453,10 @@ function TabelaGuias({ guias }: { guias: Guia[] }) {
   );
 }
 
+function BotaoRegra({ nome, onClick }: { nome: string; onClick: () => void }) {
+  return <button type="button" className="shrink-0 text-muted-foreground hover:text-primary" title={`Mudar a regra de ${nome}`} aria-label={`Mudar a regra de ${nome}`} onClick={onClick}><Pencil className="h-3.5 w-3.5" /></button>;
+}
+
 const LINHAS_TRI: { k: keyof ResultadoTrimestre; label: string; forte?: boolean; grupo?: string; opcional?: boolean }[] = [
   { k: "receitaMercadorias", label: "Receita acumulada no trimestre - Mercadorias", grupo: "IRPJ" },
   { k: "receitaServicos", label: "Receita acumulada no trimestre - Serviços" },
@@ -427,8 +481,8 @@ const LINHAS_TRI: { k: keyof ResultadoTrimestre; label: string; forte?: boolean;
   { k: "perseIr", label: "PERSE Lei 14.148/2021" },
   { k: "retencaoIr", label: "Retenção" },
   { k: "irPagar", label: "IR a pagar (quota única) - DARF 2089", forte: true },
-  { k: "csllMercadorias", label: "Lucro presumido CSLL 12% - Mercadorias", grupo: "CSLL" },
-  { k: "csllServicos", label: "Lucro presumido CSLL 32% - Serviços" },
+  { k: "csllMercadorias", label: "Lucro presumido CSLL - Mercadorias", grupo: "CSLL" },
+  { k: "csllServicos", label: "Lucro presumido CSLL - Serviços" },
   { k: "csllOutros", label: "Lucro presumido CSLL - Outras presunções", opcional: true },
   { k: "outrasReceitas", label: "Outras receitas" },
   { k: "baseCsll", label: "Base de cálculo presumida da CSLL", forte: true },
@@ -478,15 +532,15 @@ function TabelaTrimestral({ tri }: { tri: ResultadoTrimestre[] }) {
   );
 }
 
-function TabelaMensal({ r, aliq }: { r: ReturnType<typeof calcularAno>; aliq: number }) {
+function TabelaMensal({ r }: { r: ReturnType<typeof calcularAno> }) {
   const linhas: { label: string; v: (i: number) => number; forte?: boolean }[] = [
     { label: "Total receitas vendas", v: (i) => r.mensal[i].totalReceitas },
     { label: "Base de cálculo PIS", v: (i) => r.mensal[i].basePis },
-    { label: "PIS 0,65% - DARF 8109", v: (i) => r.mensal[i].pis, forte: true },
+    { label: "PIS - DARF 8109", v: (i) => r.mensal[i].pis, forte: true },
     { label: "Base de cálculo COFINS", v: (i) => r.mensal[i].baseCofins },
-    { label: "COFINS 3% - DARF 2172", v: (i) => r.mensal[i].cofins, forte: true },
+    { label: "COFINS - DARF 2172", v: (i) => r.mensal[i].cofins, forte: true },
     { label: "Base de cálculo ISS", v: (i) => r.mensal[i].baseIss },
-    { label: `ISS ${(aliq * 100).toLocaleString("pt-BR")}%`, v: (i) => r.mensal[i].iss, forte: true },
+    { label: "ISS", v: (i) => r.mensal[i].iss, forte: true },
   ];
   return (
     <Card className="overflow-hidden">
