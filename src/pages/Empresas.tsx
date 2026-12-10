@@ -23,8 +23,14 @@ import * as XLSX from "xlsx";
 import { ImportarRelacaoDominio } from "@/components/empresas/ImportarRelacaoDominio";
 import { CompletarEnderecos } from "@/components/empresas/CompletarEnderecos";
 import { CAMPOS_ENDERECO, buscarCnpj } from "@/lib/empresas/cnpj";
+import { combinaBusca } from "@/lib/busca";
+import { db } from "@/lib/dp/db";
+import { paginar } from "@/lib/fiscal/dados";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** 0 = todas */
+const OPCOES_POR_PAGINA = [20, 50, 100, 0];
 
 function formatCNPJ(value: string) {
   const d = value.replace(/\D/g, "").slice(0, 14);
@@ -386,9 +392,10 @@ export default function Empresas() {
   const [form,       setForm]       = useState(EMPTY_FORM);
   const [editingId,  setEditingId]  = useState<string | null>(null);
   const [page,       setPage]       = useState(0);
-  const [totalCount, setTotalCount] = useState(0);
+  const [porPagina, setPorPagina] = useState(() => {
+    try { const n = Number(localStorage.getItem("empresas-por-pagina") ?? 50); return OPCOES_POR_PAGINA.includes(n) ? n : 50; } catch { return 50; }
+  });
   const [situacao,   setSituacao]   = useState<"ativas" | "inativas" | "todas">("ativas");
-  const [metricas,   setMetricas]   = useState({ total: 0, ativas: 0, inativas: 0 });
   const [importarDominioAberto, setImportarDominioAberto] = useState(false);
   const [enderecosAberto, setEnderecosAberto] = useState(false);
 
@@ -569,35 +576,26 @@ export default function Empresas() {
   const [gerarLinkCopied,   setGerarLinkCopied]   = useState(false);
   const [pluggyDirectLoading, setPluggyDirectLoading] = useState(false);
 
-  const PAGE_SIZE = 20;
-
   // ── Load ──────────────────────────────────────────────────────────────────
 
+  // Carrega todas: a busca e os filtros valem para o cadastro inteiro, não só para a página aberta
   const loadEmpresas = useCallback(async () => {
     if (!user) return;
-    const from = page * PAGE_SIZE;
-    let q = supabase.from("empresas").select("*", { count: "exact" });
-    if (situacao !== "todas") q = q.eq("ativa", situacao === "ativas");
-    const [{ data, count }, ativas, inativas] = await Promise.all([
-      q.order("razao_social").range(from, from + PAGE_SIZE - 1),
-      supabase.from("empresas").select("id", { count: "exact", head: true }).eq("ativa", true),
-      supabase.from("empresas").select("id", { count: "exact", head: true }).eq("ativa", false),
-    ]);
-    setEmpresas(data || []);
-    setTotalCount(count ?? 0);
-    setMetricas({ total: (ativas.count ?? 0) + (inativas.count ?? 0), ativas: ativas.count ?? 0, inativas: inativas.count ?? 0 });
-
-    if (data && data.length > 0) {
-      const ids = data.map(e => e.id);
-      const { data: sd } = await (supabase as any).from("socios").select("*").in("empresa_id", ids);
+    try {
+      const [todas, sd] = await Promise.all([
+        paginar<Tables<"empresas">>((de) => db.from("empresas").select("*").order("razao_social").order("id").range(de, de + 999)),
+        paginar<Socio & { empresa_id: string }>((de) => db.from("socios").select("*").order("id").range(de, de + 999)),
+      ]);
+      setEmpresas(todas);
       const map: Record<string, Socio[]> = {};
-      for (const s of sd ?? []) {
-        if (!map[s.empresa_id]) map[s.empresa_id] = [];
-        map[s.empresa_id].push({ nome: s.nome, cpf: s.cpf || "", data_nascimento: s.data_nascimento || "", email: s.email || "", cargo: s.cargo || "" });
+      for (const s of sd) {
+        (map[s.empresa_id] ??= []).push({ nome: s.nome, cpf: s.cpf || "", data_nascimento: s.data_nascimento || "", email: s.email || "", cargo: s.cargo || "" });
       }
       setSociosMap(map);
+    } catch (e) {
+      toast({ title: "Não foi possível carregar as empresas", description: (e as { message?: string })?.message, variant: "destructive" });
     }
-  }, [user, page, situacao]);
+  }, [user, toast]);
 
   useEffect(() => { loadEmpresas(); }, [loadEmpresas]);
 
@@ -623,11 +621,13 @@ export default function Empresas() {
 
   useEffect(() => {
     if (!ownerUserId) return;
+    // Junta mudanças em sequência (importação, endereços em lote) numa recarga só
+    let espera: ReturnType<typeof setTimeout>;
     const channel = supabase
       .channel("empresas-changes")
-      .on("postgres_changes", { event: "*", schema: "public", table: "empresas" }, () => { loadEmpresas(); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "empresas" }, () => { clearTimeout(espera); espera = setTimeout(loadEmpresas, 1000); })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
+    return () => { clearTimeout(espera); supabase.removeChannel(channel); };
   }, [ownerUserId, loadEmpresas]);
 
   // ── CNPJ lookup (BrasilAPI) ───────────────────────────────────────────────
@@ -1026,14 +1026,21 @@ export default function Empresas() {
   };
 
   const filtered = empresas.filter(e => {
-    const ok = e.razao_social.toLowerCase().includes(search.toLowerCase()) || e.cnpj.includes(search.replace(/\D/g, ""));
-    if (!ok) return false;
+    if (situacao !== "todas" && e.ativa !== (situacao === "ativas")) return false;
+    if (!combinaBusca(search, e.razao_social, e.cnpj)) return false;
     if (filtroParam === "sem_regime")    return !e.regime_tributario;
     if (filtroParam === "sem_municipio") return !e.municipio || !e.uf;
     if (filtroParam === "sem_telefone")  return !e.telefone;
     if (filtroParam === "sem_email")     return !e.email_responsavel;
     return true;
   });
+
+  const ativas = empresas.filter(e => e.ativa).length;
+  const metricas = { total: empresas.length, ativas, inativas: empresas.length - ativas };
+  const tamanho = porPagina || Math.max(1, filtered.length); // 0 = todas
+  const paginas = Math.max(1, Math.ceil(filtered.length / tamanho));
+  const pagina = Math.min(page, paginas - 1);
+  const visiveis = filtered.slice(pagina * tamanho, (pagina + 1) * tamanho);
 
   // ── Reset dialog ──────────────────────────────────────────────────────────
 
@@ -1694,8 +1701,9 @@ export default function Empresas() {
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative max-w-sm flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Buscar por nome ou CNPJ..." className="pl-9" value={search} onChange={e => setSearch(e.target.value)} />
+          <Input placeholder="Buscar por nome ou CNPJ..." className="pl-9" value={search} onChange={e => { setSearch(e.target.value); setPage(0); }} />
         </div>
+        {search.trim() && <span className="text-sm text-muted-foreground" aria-live="polite">{filtered.length} encontrada(s)</span>}
         {filtroParam && filtroLabels[filtroParam] && (
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-700">
             <span>Filtro ativo: <strong>{filtroLabels[filtroParam]}</strong></span>
@@ -1720,7 +1728,7 @@ export default function Empresas() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.length > 0 ? filtered.map(emp => {
+              {visiveis.length > 0 ? visiveis.map(emp => {
                 const empSocios = sociosMap[emp.id] ?? [];
                 const hasBirthday = empSocios.some(s => isBirthdayToday(s.data_nascimento));
                 const e = emp as any;
@@ -1815,7 +1823,7 @@ export default function Empresas() {
                 <TableRow>
                   <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                     <Building2 className="mx-auto h-8 w-8 mb-2 opacity-40" />
-                    {situacao === "inativas" ? "Nenhuma empresa inativa" : "Nenhuma empresa cadastrada"}
+                    {search.trim() ? `Nenhuma empresa encontrada para "${search.trim()}"` : situacao === "inativas" ? "Nenhuma empresa inativa" : "Nenhuma empresa cadastrada"}
                   </TableCell>
                 </TableRow>
               )}
@@ -1953,12 +1961,20 @@ export default function Empresas() {
       </Dialog>
 
       {/* Pagination */}
-      {totalCount > PAGE_SIZE && (
-        <div className="flex items-center justify-between text-sm text-muted-foreground">
-          <span>Exibindo {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, totalCount)} de {totalCount} empresas</span>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(p => p - 1)}>Anterior</Button>
-            <Button variant="outline" size="sm" disabled={(page + 1) * PAGE_SIZE >= totalCount} onClick={() => setPage(p => p + 1)}>Próxima</Button>
+      {filtered.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+          <span>Exibindo {pagina * tamanho + 1}–{Math.min((pagina + 1) * tamanho, filtered.length)} de {filtered.length} empresas</span>
+          <div className="flex items-center gap-2">
+            <span>Por página</span>
+            <Select value={String(porPagina)} onValueChange={v => {
+              setPorPagina(Number(v)); setPage(0);
+              try { localStorage.setItem("empresas-por-pagina", v); } catch { /* sem armazenamento */ }
+            }}>
+              <SelectTrigger className="h-9 w-24" aria-label="Empresas por página"><SelectValue /></SelectTrigger>
+              <SelectContent>{OPCOES_POR_PAGINA.map(n => <SelectItem key={n} value={String(n)}>{n || "Todas"}</SelectItem>)}</SelectContent>
+            </Select>
+            <Button variant="outline" size="sm" disabled={pagina === 0} onClick={() => setPage(pagina - 1)}>Anterior</Button>
+            <Button variant="outline" size="sm" disabled={pagina >= paginas - 1} onClick={() => setPage(pagina + 1)}>Próxima</Button>
           </div>
         </div>
       )}

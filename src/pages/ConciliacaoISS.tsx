@@ -1,3 +1,4 @@
+import { combinaBusca } from "@/lib/busca";
 import { Fragment, useId, useMemo, useState } from "react";
 import {
   Upload,
@@ -447,14 +448,10 @@ function Dashboard({
 
   const filtered = useMemo(() => {
     if (!query.trim()) return rec.items;
-    const q = query.toLowerCase();
     return rec.items.filter((it) => {
       const nota = it.prefeitura ?? it.dealernet;
       if (!nota) return false;
-      return (
-        nota.razaoSocial.toLowerCase().includes(q) ||
-        nota.cnpjPrestador.includes(q.replace(/\D/g, ""))
-      );
+      return combinaBusca(query, nota.razaoSocial, nota.cnpjPrestador);
     });
   }, [rec.items, query]);
 
