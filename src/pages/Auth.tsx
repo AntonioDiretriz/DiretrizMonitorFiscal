@@ -13,7 +13,6 @@ import { Navigate } from "react-router-dom";
 export default function Auth() {
   const [isLogin, setIsLogin] = useState(true);
   const [isResetting, setIsResetting] = useState(false);
-  const [isSettingNewPassword, setIsSettingNewPassword] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -21,16 +20,17 @@ export default function Auth() {
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const { toast } = useToast();
-  const { session } = useAuth();
+  const { session, recuperandoSenha, concluirRecuperacao } = useAuth();
+  const isSettingNewPassword = recuperandoSenha && !!session;
   const navigate = useNavigate();
 
-  // Detecta quando o usuário volta do link de redefinição de senha
+  // Link de redefinição vencido ou já usado
   useEffect(() => {
-    const hash = window.location.hash;
-    if (hash.includes("type=recovery")) {
-      setIsSettingNewPassword(true);
+    if (/error_code=otp_expired|error=access_denied/.test(window.location.hash)) {
+      toast({ title: "Link vencido ou já usado", description: "Clique em “Esqueci a senha” para receber um novo.", variant: "destructive" });
+      window.history.replaceState(null, "", window.location.pathname);
     }
-  }, []);
+  }, [toast]);
 
   if (session && !isSettingNewPassword) return <Navigate to="/" replace />;
 
@@ -45,7 +45,7 @@ export default function Auth() {
       const { error } = await supabase.auth.updateUser({ password: newPassword });
       if (error) throw error;
       toast({ title: "Senha atualizada!", description: "Sua nova senha foi salva com sucesso." });
-      setIsSettingNewPassword(false);
+      concluirRecuperacao();
       navigate("/");
     } catch (error: any) {
       toast({ title: "Erro", description: error.message, variant: "destructive" });

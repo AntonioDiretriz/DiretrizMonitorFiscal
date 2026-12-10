@@ -121,3 +121,32 @@ export const MODULES: { id: ModuleId; label: string; url: string; icon: LucideIc
 export const ALL_MODULE_IDS: ModuleId[] = MODULES.flatMap(m => 
   [m.id, ...(m.subModules?.map(s => s.id) || [])]
 );
+
+const subIds = (id: ModuleId) => MODULES.find((m) => m.id === id)?.subModules?.map((s) => s.id) ?? [];
+
+/**
+ * Cadastros antigos gravavam só o módulo ("fiscal"), sem os itens dele, e o menu
+ * ficava vazio. Módulo sem nenhum item marcado vale como módulo inteiro.
+ */
+export function expandirModulos(ids: ModuleId[]): ModuleId[] {
+  const tem = new Set(ids);
+  for (const m of MODULES) {
+    const subs = subIds(m.id);
+    if (tem.has(m.id) && subs.length && !subs.some((s) => tem.has(s))) subs.forEach((s) => tem.add(s));
+  }
+  return [...tem];
+}
+
+/** Marca ou desmarca o módulo com todos os seus itens. */
+export function alternarModulo(ids: ModuleId[], id: ModuleId): ModuleId[] {
+  const grupo = [id, ...subIds(id)];
+  const resto = ids.filter((x) => !grupo.includes(x));
+  return ids.includes(id) ? resto : [...resto, ...grupo];
+}
+
+/** Marca ou desmarca um item; sem nenhum item, o módulo também sai. */
+export function alternarSubmodulo(ids: ModuleId[], modulo: ModuleId, sub: ModuleId): ModuleId[] {
+  const novo = ids.includes(sub) ? ids.filter((x) => x !== sub) : [...ids, sub];
+  if (!subIds(modulo).some((s) => novo.includes(s))) return novo.filter((x) => x !== modulo);
+  return novo.includes(modulo) ? novo : [...novo, modulo];
+}

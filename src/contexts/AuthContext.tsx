@@ -1,8 +1,8 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, ReactNode } from "react";
 import { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
-import { ALL_MODULE_IDS, type ModuleId } from "@/lib/modules";
+import { ALL_MODULE_IDS, expandirModulos, type ModuleId } from "@/lib/modules";
 
 type UsuarioPerfil = Tables<"usuarios_perfil">;
 
@@ -20,6 +20,9 @@ interface AuthContextType {
   papelRotinas: string | null;
   displayName: string;
   loading: boolean;
+  /** Entrou pelo link "esqueci a senha" e ainda não definiu a nova. */
+  recuperandoSenha: boolean;
+  concluirRecuperacao: () => void;
   podeIncluir: boolean;
   podeEditar: boolean;
   podeExcluir: boolean;
@@ -39,6 +42,8 @@ const AuthContext = createContext<AuthContextType>({
   papelRotinas: null,
   displayName: "",
   loading: true,
+  recuperandoSenha: false,
+  concluirRecuperacao: () => {},
   podeIncluir: true,
   podeEditar: true,
   podeExcluir: true,
@@ -58,11 +63,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [perfil, setPerfil] = useState<UsuarioPerfil | null>(null);
   const [departamento, setDepartamento] = useState<DepartamentoInfo | null>(null);
 
+  const [recuperandoSenha, setRecuperandoSenha] = useState(() => window.location.hash.includes("type=recovery"));
+  const usuarioCarregado = useRef<string | null>(null);
+
   const loadPerfil = async (userId: string) => {
+    // limit(1): com perfil repetido, maybeSingle daria erro e o membro pareceria dono
     const { data } = await supabase
       .from("usuarios_perfil")
       .select("*")
       .eq("user_id", userId)
+      .order("created_at")
+      .limit(1)
       .maybeSingle();
     setPerfil(data);
 
@@ -83,13 +94,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
         setSession(session);
-        if (event === "INITIAL_SESSION" || event === "SIGNED_IN") {
-          setLoading(false);
-          if (session?.user) {
-            setTimeout(() => loadPerfil(session.user.id), 0);
+        if (event === "PASSWORD_RECOVERY") setRecuperandoSenha(true);
+        if (event === "INITIAL_SESSION" || event === "SIGNED_IN" || event === "PASSWORD_RECOVERY") {
+          const id = session?.user?.id;
+          if (!id) {
+            setLoading(false);
+          } else {
+            // Espera o perfil para não mostrar, por um instante, o menu do dono
+            if (usuarioCarregado.current !== id) setLoading(true);
+            setTimeout(() => {
+              loadPerfil(id).finally(() => { usuarioCarregado.current = id; setLoading(false); });
+            }, 0);
           }
         }
         if (event === "SIGNED_OUT") {
+          usuarioCarregado.current = null;
+          setRecuperandoSenha(false);
           setLoading(false);
           setPerfil(null);
           setDepartamento(null);
@@ -120,7 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Modules: admin/owner gets all; regular member gets only what's in modulos[]
   const modulosPermitidos: ModuleId[] = isAdmin
     ? ALL_MODULE_IDS
-    : ((perfil?.modulos ?? []) as ModuleId[]);
+    : expandirModulos((perfil?.modulos ?? []) as ModuleId[]);
 
   const temModulo = (id: ModuleId) => modulosPermitidos.includes(id);
 
@@ -133,6 +153,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       papelRotinas,
       displayName,
       loading,
+      recuperandoSenha,
+      concluirRecuperacao: () => setRecuperandoSenha(false),
       podeIncluir,
       podeEditar,
       podeExcluir,

@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Plus, Users, Trash2, Pencil, KeyRound, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import type { Tables } from "@/integrations/supabase/types";
-import { MODULES, ALL_MODULE_IDS, type ModuleId } from "@/lib/modules";
+import { MODULES, ALL_MODULE_IDS, type ModuleId, alternarModulo, alternarSubmodulo, expandirModulos } from "@/lib/modules";
 
 type UsuarioPerfil = Tables<"usuarios_perfil">;
 type Departamento = Tables<"departamentos">;
@@ -36,6 +36,18 @@ const EMPTY_FORM = {
   departamento_id: "",
   departamentos: [] as string[],
 };
+
+/** Chama a função que cria o login ou troca a senha, devolvendo o motivo real do erro. */
+async function gerenciarMembro(body: Record<string, unknown>): Promise<{ erro?: string; emailEnviado?: boolean }> {
+  const { data, error } = await supabase.functions.invoke("manage-team-member", { body });
+  if (!error) return { erro: data?.error, emailEnviado: data?.email_enviado };
+  let erro = error.message;
+  try { erro = (await (error as { context?: Response }).context?.json())?.error ?? erro; } catch { /* resposta sem corpo */ }
+  return { erro };
+}
+const avisoEmail = (enviado?: boolean) => enviado
+  ? "A senha foi enviada por e-mail."
+  : "O e-mail não foi enviado. Passe a senha diretamente para a pessoa.";
 
 export default function Usuarios() {
   const { user } = useAuth();
@@ -89,9 +101,7 @@ export default function Usuarios() {
 
   const toggleModulo = (id: ModuleId) => {
     setForm(p => {
-      const removing = p.modulos.includes(id);
-      const newModulos = removing ? p.modulos.filter(m => m !== id) : [...p.modulos, id];
-      return { ...p, modulos: newModulos };
+      return { ...p, modulos: alternarModulo(p.modulos, id) };
     });
     // Se estava na aba deste módulo e ele foi desmarcado, volta para "acesso"
     if (activeTab === id && form.modulos.includes(id)) {
@@ -106,7 +116,7 @@ export default function Usuarios() {
       senha: "", confirmar_senha: "",
       is_admin: u.is_admin,
       pode_incluir: u.pode_incluir, pode_editar: u.pode_editar, pode_excluir: u.pode_excluir,
-      modulos: (u.modulos ?? []) as ModuleId[],
+      modulos: expandirModulos((u.modulos ?? []) as ModuleId[]),
       papel_rotinas: (u as any).papel_rotinas ?? "",
       departamento_id: u.departamento_id ?? "",
       departamentos: (u as any).departamentos ?? [],
@@ -203,16 +213,13 @@ export default function Usuarios() {
       if (error) { toast({ title: "Erro ao salvar", description: error.message, variant: "destructive" }); return; }
 
       if (form.senha) {
-        const authUserId = (usuarios.find(u => u.id === editingId) as any)?.user_id;
-        if (authUserId) {
-          const { error: fnErr } = await supabase.functions.invoke("manage-team-member", {
-            body: { action: "update_password", member_auth_id: authUserId, password: form.senha },
-          });
-          if (fnErr) toast({ title: "Perfil salvo, mas erro ao alterar senha", description: fnErr.message, variant: "destructive" });
-          else toast({ title: "Permissões e senha atualizadas!" });
-        } else {
-          toast({ title: "Permissões atualizadas!" });
-        }
+        const authUserId = usuarios.find(u => u.id === editingId)?.user_id;
+        // Membro que ficou sem login: a senha informada cria o acesso
+        const r = await gerenciarMembro(authUserId
+          ? { action: "update_password", member_auth_id: authUserId, password: form.senha }
+          : { action: "create", perfil_id: editingId, email: payload.email, password: form.senha, nome: payload.nome });
+        if (r.erro) toast({ title: authUserId ? "Perfil salvo, mas a senha não mudou" : "Perfil salvo, mas o acesso não foi criado", description: r.erro, variant: "destructive" });
+        else toast({ title: authUserId ? "Permissões e senha atualizadas!" : "Acesso criado!", description: avisoEmail(r.emailEnviado) });
       } else {
         toast({ title: "Permissões atualizadas!" });
       }
@@ -222,18 +229,9 @@ export default function Usuarios() {
       if (error?.message && needsFallback(error.message)) await tryFallback("insert");
       if (error) { toast({ title: "Erro ao salvar", description: error.message, variant: "destructive" }); return; }
 
-      const { error: fnErr } = await supabase.functions.invoke("manage-team-member", {
-        body: {
-          action: "create",
-          perfil_id: created?.id,
-          email: payload.email,
-          password: form.senha,
-          nome: payload.nome,
-          escritorio_nome: user?.email?.split("@")[1]?.replace(/\..+/, "") || "Diretriz",
-        },
-      });
-      if (fnErr) toast({ title: "Perfil criado, mas erro ao criar acesso", description: fnErr.message, variant: "destructive" });
-      else toast({ title: "Membro adicionado! E-mail de acesso enviado automaticamente." });
+      const r = await gerenciarMembro({ action: "create", perfil_id: created?.id, email: payload.email, password: form.senha, nome: payload.nome });
+      if (r.erro) toast({ title: "Perfil criado, mas sem acesso ao sistema", description: r.erro, variant: "destructive" });
+      else toast({ title: "Membro adicionado!", description: avisoEmail(r.emailEnviado) });
     }
 
     setDialogOpen(false);
@@ -324,7 +322,7 @@ export default function Usuarios() {
                         setForm(p => ({
                           ...p,
                           departamento_id: val,
-                          modulos: dept ? (dept.modulos_padrao as ModuleId[]) : p.modulos
+                          modulos: dept ? expandirModulos((dept.modulos_padrao ?? []) as ModuleId[]) : p.modulos
                         }));
                       }}
                     >
@@ -499,6 +497,29 @@ export default function Usuarios() {
                       </p>
                     </div>
 
+                    {/* Itens do menu liberados neste módulo */}
+                    {(m.subModules?.length ?? 0) > 0 && (
+                      <div className="border-t pt-4 space-y-2">
+                        <p className="text-sm font-medium">Telas liberadas</p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {m.subModules!.map(s => {
+                            const marcado = form.is_admin || form.modulos.includes(s.id);
+                            return (
+                              <label key={s.id} className={`flex items-center gap-2 p-2.5 rounded-lg border text-sm ${marcado ? "border-primary/40 bg-primary/5" : "border-border"} ${form.is_admin ? "opacity-70" : "cursor-pointer"}`}>
+                                <input type="checkbox" className="h-4 w-4" checked={marcado} disabled={form.is_admin}
+                                  onChange={() => {
+                                    const modulos = alternarSubmodulo(form.modulos, m.id, s.id);
+                                    setForm(p => ({ ...p, modulos }));
+                                    if (!modulos.includes(m.id)) setActiveTab("acesso");
+                                  }} />
+                                {s.label}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Configurações específicas por módulo */}
                     {m.id === "rotinas" && (
                       <div className="border-t pt-4 space-y-5">
@@ -629,6 +650,7 @@ export default function Usuarios() {
                   <TableCell>
                     <div className="font-medium">{u.nome}</div>
                     <div className="text-sm text-muted-foreground">{u.email}</div>
+                    {!u.user_id && <Badge variant="outline" className="mt-1 border-destructive/40 text-destructive text-[10px]">Sem login: edite e defina uma senha</Badge>}
                     {u.cpf && <div className="text-xs text-muted-foreground opacity-70">CPF: {u.cpf}</div>}
                   </TableCell>
                   <TableCell>

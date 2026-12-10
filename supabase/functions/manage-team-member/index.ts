@@ -12,10 +12,11 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-async function sendEmail(to: string, subject: string, html: string) {
+/** Devolve se o e-mail foi aceito para envio. */
+async function sendEmail(to: string, subject: string, html: string): Promise<boolean> {
   if (!RESEND_API_KEY) {
-    console.warn("RESEND_API_KEY não configurada — e-mail não enviado para", to);
-    return;
+    console.warn("RESEND_API_KEY não configurada: e-mail não enviado");
+    return false;
   }
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -24,7 +25,7 @@ async function sendEmail(to: string, subject: string, html: string) {
       Authorization: `Bearer ${RESEND_API_KEY}`,
     },
     body: JSON.stringify({
-      from: "Diretriz Monitor Fiscal <noreply@diretriz.com.br>",
+      from: "Diretriz Monitor Fiscal <noreply@diretriz.cnt.br>",
       to,
       subject,
       html,
@@ -34,6 +35,7 @@ async function sendEmail(to: string, subject: string, html: string) {
     const err = await res.text();
     console.error("Resend error:", err);
   }
+  return res.ok;
 }
 
 function emailBoasVindas(nome: string, email: string, senha: string, escritorioNome: string): string {
@@ -210,6 +212,18 @@ Deno.serve(async (req) => {
     // ── CRIAR membro ──────────────────────────────────────────────────────────
     if (action === "create") {
       if (!email || !password) throw new Error("E-mail e senha são obrigatórios");
+      if (!perfil_id) throw new Error("Perfil do membro não informado");
+
+      // O perfil precisa ser do escritório de quem chama, ter este e-mail e ainda não ter login
+      const { data: alvo } = await adminClient
+        .from("usuarios_perfil")
+        .select("id, email, user_id")
+        .eq("id", perfil_id)
+        .eq("escritorio_owner_id", caller.id)
+        .maybeSingle();
+      if (!alvo) throw new Error("Membro não pertence ao seu escritório");
+      if (alvo.user_id) throw new Error("Este membro já tem acesso");
+      if (alvo.email.toLowerCase() !== String(email).toLowerCase()) throw new Error("O e-mail é diferente do cadastro do membro");
 
       const { data: authData, error: authErr } = await adminClient.auth.admin.createUser({
         email,
@@ -217,30 +231,34 @@ Deno.serve(async (req) => {
         email_confirm: true,
         user_metadata: { nome },
       });
-      if (authErr) throw authErr;
+      if (authErr) {
+        if (/already|registered|exists/i.test(authErr.message)) throw new Error("Já existe uma conta com este e-mail. É preciso vincular ou remover a conta antiga no Supabase.");
+        throw authErr;
+      }
 
       const newUserId = authData.user.id;
 
-      if (perfil_id) {
-        const { error: updateErr } = await adminClient
-          .from("usuarios_perfil")
-          .update({ user_id: newUserId })
-          .eq("id", perfil_id)
-          .eq("escritorio_owner_id", caller.id);
-        if (updateErr) throw updateErr;
+      const { error: updateErr } = await adminClient
+        .from("usuarios_perfil")
+        .update({ user_id: newUserId })
+        .eq("id", perfil_id)
+        .eq("escritorio_owner_id", caller.id);
+      if (updateErr) {
+        await adminClient.auth.admin.deleteUser(newUserId); // não deixa login solto, sem perfil
+        throw updateErr;
       }
 
       // Envia e-mail de boas-vindas com as credenciais
       const nomeExibicao = nome || email.split("@")[0];
       const escritorio   = escritorio_nome || "Diretriz Contabilidade";
-      await sendEmail(
+      const emailEnviado = await sendEmail(
         email,
         `Bem-vindo ao Monitor Fiscal — ${escritorio}`,
         emailBoasVindas(nomeExibicao, email, password, escritorio)
       );
 
       return new Response(
-        JSON.stringify({ ok: true, user_id: newUserId }),
+        JSON.stringify({ ok: true, user_id: newUserId, email_enviado: emailEnviado }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -266,14 +284,14 @@ Deno.serve(async (req) => {
       if (pwErr) throw pwErr;
 
       // Envia e-mail com a nova senha
-      await sendEmail(
+      const emailEnviado = await sendEmail(
         (perfil as any).email,
         "Sua senha foi atualizada — Monitor Fiscal",
         emailAtualizacaoSenha((perfil as any).nome, (perfil as any).email, password)
       );
 
       return new Response(
-        JSON.stringify({ ok: true }),
+        JSON.stringify({ ok: true, email_enviado: emailEnviado }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
