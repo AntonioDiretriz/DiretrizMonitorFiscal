@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  LayoutDashboard, Building2, FileCheck, Bell, Settings, LogOut,
+  LayoutDashboard, Scale, Building2, FileCheck, Bell, Settings, LogOut,
   Users, KeyRound, MailOpen, ChevronRight, Stethoscope,
   Banknote, CreditCard, ListChecks, Package, UserCheck, ClipboardList,
   CalendarDays, BarChart2, User, BookOpen, Bot, TrendingUp, FileBarChart,
@@ -92,6 +92,7 @@ export function AppSidebar() {
 
   const fiscalItems = [
     { title: "Apuração Lucro Presumido", url: "/fiscal/apuracao-lp", icon: Calculator, moduleId: "fiscal:apuracao-lp" },
+    { title: "Apuração Lucro Real",      url: "/fiscal/apuracao-lr", icon: Scale,      moduleId: "fiscal:apuracao-lr" },
     { title: "Confronto XML",            url: "/confronto-xml",      icon: ScanSearch, moduleId: "fiscal:confronto-xml" },
     { title: "Conciliação ISS",          url: "/conciliacao-iss",    icon: Receipt,    moduleId: "fiscal:conciliacao-iss" },
     { title: "Fronteira ICMS",           url: "/fiscal/fronteira",   icon: ShieldCheck, moduleId: "fiscal:fronteira" },

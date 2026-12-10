@@ -97,9 +97,10 @@ export const MODULES: { id: ModuleId; label: string; url: string; icon: LucideIc
     label: "Fiscal",
     url: "/fiscal/apuracao-lp",
     icon: Calculator,
-    description: "Apuração do Lucro Presumido, Confronto XML e Conciliação ISS",
+    description: "Apuração do Lucro Presumido e do Lucro Real, Confronto XML e Conciliação ISS",
     subModules: [
       { id: "fiscal:apuracao-lp", label: "Apuração Lucro Presumido" },
+      { id: "fiscal:apuracao-lr", label: "Apuração Lucro Real" },
       { id: "fiscal:confronto-xml", label: "Confronto XML" },
       { id: "fiscal:conciliacao-iss", label: "Conciliação ISS" },
       { id: "fiscal:fronteira", label: "Fronteira (auditoria ICMS SEFAZ-PE)" }

@@ -1,15 +1,15 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { MESES, brl, calcularAno, guiasDoAno, num, type MesEntrada, type ResultadoTrimestre } from "./lucro-presumido";
+import { MESES, brl, calcularAno, guiasDoAno, num, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita } from "./lucro-presumido";
 
 const NAVY: [number, number, number] = [16, 20, 61];
 const RED: [number, number, number] = [237, 50, 55];
 
-type Dados = { empresa: { razao_social: string; cnpj: string | null }; ano: number; aliquotaIss: number; meses: MesEntrada[] };
+type Dados = { empresa: { razao_social: string; cnpj: string | null }; ano: number; aliquotaIss: number; meses: MesEntrada[]; tipos?: TipoReceita[]; extras?: ReceitasTipo[] };
 
 /** Relatório do cliente (A4) — usa exatamente o mesmo cálculo exibido na tela. */
 export function gerarRelatorioApuracao(d: Dados) {
-  const r = calcularAno(d.meses, d.aliquotaIss);
+  const r = calcularAno(d.meses, d.aliquotaIss, d.tipos, d.extras);
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const W = doc.internal.pageSize.getWidth();
   const M = 14;
@@ -92,14 +92,16 @@ export function gerarRelatorioApuracao(d: Dados) {
   }
 
   // Demonstrativo trimestral
+  const temOutros = r.trimestral.some((t) => t.receitaOutros);
+  const outros = (l: [string, keyof ResultadoTrimestre]) => (temOutros ? [l] : []);
   const linhasTri: [string, keyof ResultadoTrimestre, boolean?][] = [
-    ["Receita acumulada - Mercadorias", "receitaMercadorias"], ["Receita acumulada - Serviços", "receitaServicos"],
+    ["Receita acumulada - Mercadorias", "receitaMercadorias"], ["Receita acumulada - Serviços", "receitaServicos"], ...outros(["Receita acumulada - Outras", "receitaOutros"]),
     ["Total receitas no trimestre", "receitaTotal", true], ["Excedente R$ 1.250.000,00", "excedente"],
-    ["BC IR 32% - Serviços", "bcIr32"], ["BC IR 35,2% - Serviços", "bcIr352"], ["BC IR 8% - Comércio", "bcIr8"], ["BC IR 8,8% - Comércio", "bcIr88"],
+    ["BC IR 32% - Serviços", "bcIr32"], ["BC IR 35,2% - Serviços", "bcIr352"], ["BC IR 8% - Comércio", "bcIr8"], ["BC IR 8,8% - Comércio", "bcIr88"], ...outros(["BC IR - Outras presunções", "bcIrOutros"]),
     ["Outras receitas", "outrasReceitas"], ["Base de cálculo presumida do IR", "baseIr", true],
     ["IRPJ 15%", "irpj15"], ["Adicional IR 10%", "adicional10"], ["Total IR", "totalIr"], ["PERSE IR", "perseIr"], ["Retenção IR", "retencaoIr"],
     ["IRPJ a pagar · DARF 2089", "irPagar", true],
-    ["Presunção CSLL 12% - Mercadorias", "csllMercadorias"], ["Presunção CSLL 32% - Serviços", "csllServicos"],
+    ["Presunção CSLL 12% - Mercadorias", "csllMercadorias"], ["Presunção CSLL 32% - Serviços", "csllServicos"], ...outros(["Presunção CSLL - Outras", "csllOutros"]),
     ["Base de cálculo presumida da CSLL", "baseCsll", true], ["CSLL 9%", "csll9"], ["PERSE CSLL", "perseCsll"], ["Retenção CSLL", "retencaoCsll"],
     ["CSLL a pagar · DARF 2372", "csllPagar", true],
   ];
@@ -138,6 +140,7 @@ export function gerarRelatorioApuracao(d: Dados) {
     const linhas: [string, (i: number) => number, boolean?][] = [
       ["Mercadorias", (i) => d.meses[i]?.rec_mercadorias ?? 0], ["Monofásico", (i) => d.meses[i]?.rec_monofasico ?? 0],
       ["Serviços", (i) => d.meses[i]?.rec_servicos ?? 0], ["Receita Exterior", (i) => d.meses[i]?.rec_exterior ?? 0],
+      ...(d.tipos ?? []).map((t): [string, (i: number) => number] => [t.nome, (i) => d.extras?.[i]?.[t.id] ?? 0]),
       ["Total receitas", (i) => r.mensal[i].totalReceitas, true],
       ["PIS 0,65% · DARF 8109", (i) => r.mensal[i].pis, true], ["COFINS 3% · DARF 2172", (i) => r.mensal[i].cofins, true],
       [`ISS ${(d.aliquotaIss * 100).toLocaleString("pt-BR")}%`, (i) => r.mensal[i].iss, true],

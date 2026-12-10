@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { db } from "@/lib/dp/db";
-import { CAMPOS_ENTRADA, brl, calcularAno, mesVazio, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
+import { brl, calcularAno } from "@/lib/fiscal/lucro-presumido";
+import { calcularEmpresaLP, carregarApuracoesLP } from "@/lib/fiscal/dados";
 
 type Empresa = { id: string; razao_social: string; cnpj: string; regime_tributario: string | null; aliquota_iss: number | null };
 
@@ -30,31 +31,20 @@ export default function ApuracaoLP() {
 
   const lancamentos = useQuery({
     queryKey: ["fiscal-apuracao-ano", ano],
-    queryFn: async () => {
-      const { data, error } = await db.from("fiscal_apuracao_lp").select("*").eq("ano", ano);
-      if (error) throw error;
-      return data ?? [];
-    },
+    queryFn: () => carregarApuracoesLP(ano),
   });
 
   const totais = useMemo(() => {
-    const porEmpresa = new Map<string, MesEntrada[]>();
-    for (const row of lancamentos.data ?? []) {
-      const ms = porEmpresa.get(row.empresa_id) ?? Array.from({ length: 12 }, mesVazio);
-      const m = ms[row.mes - 1];
-      for (const c of CAMPOS_ENTRADA) m[c.key] = Number(row[c.key]) || 0;
-      porEmpresa.set(row.empresa_id, ms);
-    }
     const out = new Map<string, ReturnType<typeof calcularAno>["totais"]>();
     for (const e of empresas.data ?? []) {
-      const ms = porEmpresa.get(e.id);
-      if (ms) out.set(e.id, calcularAno(ms, Number(e.aliquota_iss ?? 0.03)).totais);
+      const r = lancamentos.data && calcularEmpresaLP(lancamentos.data, e.id, e.aliquota_iss);
+      if (r) out.set(e.id, r.totais);
     }
     return out;
   }, [lancamentos.data, empresas.data]);
 
   const lista = (empresas.data ?? []).filter((e) =>
-    (todas || e.regime_tributario === "presumido" || totais.has(e.id)) &&
+    (todas || e.regime_tributario === "presumido" || (totais.has(e.id) && e.regime_tributario !== "real")) &&
     (!busca || e.razao_social.toLowerCase().includes(busca.toLowerCase()) || e.cnpj.includes(busca)),
   );
 

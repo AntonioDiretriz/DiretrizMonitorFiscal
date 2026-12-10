@@ -2,18 +2,22 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, CheckCircle2, FileDown, FileUp, Loader2, Save } from "lucide-react";
+import { ArrowLeft, CheckCircle2, FileDown, FileUp, Loader2, Plus, Save, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CelulaNumero, Kpi, Painel } from "@/components/fiscal/ApuracaoUI";
+import { TiposReceitaDialog } from "@/components/fiscal/TiposReceitaDialog";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  CAMPOS_ENTRADA, MESES, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, type Guia, type MesEntrada, type ResultadoTrimestre,
+  CAMPOS_ENTRADA, MESES, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, regraDoTipo,
+  type Guia, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita,
 } from "@/lib/fiscal/lucro-presumido";
+import { carregarTipos, extrasVazios, montarExtras, montarMeses, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
 
 const CORES = ["#10143D", "#ED3237", "#3B82F6", "#F59E0B", "#10B981"];
 
@@ -27,23 +31,29 @@ export default function ApuracaoLPEmpresa() {
   const dados = useQuery({
     queryKey: ["fiscal-apuracao", empresaId, ano],
     queryFn: async () => {
-      const [{ data: empresa, error }, { data: linhas, error: e2 }] = await Promise.all([
+      const [{ data: empresa, error }, { data: linhas, error: e2 }, { data: receitas, error: e3 }] = await Promise.all([
         db.from("empresas").select("id, razao_social, cnpj, aliquota_iss").eq("id", empresaId).single(),
         db.from("fiscal_apuracao_lp").select("*").eq("empresa_id", empresaId).eq("ano", ano),
+        db.from("fiscal_receitas_tipo").select("empresa_id, ano, mes, tipo_id, valor").eq("empresa_id", empresaId).in("ano", [ano - 1, ano]),
       ]);
       if (error) throw error;
       if (e2) throw e2;
-      const meses = Array.from({ length: 12 }, (_, i) => {
-        const m = mesVazio();
-        const row = (linhas ?? []).find((l) => l.mes === i + 1);
-        if (row) for (const c of CAMPOS_ENTRADA) m[c.key] = Number(row[c.key]) || 0;
-        return m;
-      });
-      return { empresa: empresa as { id: string; razao_social: string; cnpj: string | null; aliquota_iss: number | null }, meses };
+      if (e3) throw e3;
+      const todas = (receitas ?? []) as LinhaReceitaTipo[];
+      const doAno = todas.filter((l) => l.ano === ano);
+      // Ano ainda sem lançamentos: já abre com os tipos usados no ano anterior
+      const base = doAno.length || linhas?.length ? doAno : todas;
+      return { empresa: empresa as { id: string; razao_social: string; cnpj: string | null; aliquota_iss: number | null },
+        meses: montarMeses(linhas ?? []), extras: montarExtras(doAno), tiposUsados: [...new Set(base.map((l) => l.tipo_id))],
+      };
     },
   });
+  const tipos = useQuery({ queryKey: ["fiscal-tipos-receita"], queryFn: carregarTipos });
 
   const [meses, setMeses] = useState<MesEntrada[]>(() => Array.from({ length: 12 }, mesVazio));
+  const [extras, setExtras] = useState<ReceitasTipo[]>(extrasVazios);
+  const [tiposUsados, setTiposUsados] = useState<string[]>([]);
+  const [tiposAberto, setTiposAberto] = useState(false);
   const [iss, setIss] = useState("3");
   const [alterado, setAlterado] = useState(false);
   const [status, setStatus] = useState<"salvo" | "salvando" | "erro">("salvo");
@@ -52,12 +62,15 @@ export default function ApuracaoLPEmpresa() {
   useEffect(() => {
     if (!dados.data) return;
     setMeses(dados.data.meses);
+    setExtras(dados.data.extras);
+    setTiposUsados(dados.data.tiposUsados);
     setIss(String(Number(dados.data.empresa.aliquota_iss ?? 0.03) * 100).replace(".", ","));
     setAlterado(false); setStatus("salvo");
   }, [dados.data]);
 
   const aliq = (Number(iss.replace(",", ".")) || 0) / 100;
-  const r = useMemo(() => calcularAno(meses, aliq), [meses, aliq]);
+  const tiposEmpresa = useMemo(() => (tipos.data ?? []).filter((t) => tiposUsados.includes(t.id)), [tipos.data, tiposUsados]);
+  const r = useMemo(() => calcularAno(meses, aliq, tiposEmpresa, extras), [meses, aliq, tiposEmpresa, extras]);
 
   const salvar = async () => {
     if (!dados.data || !ownerUserId) return false;
@@ -66,6 +79,13 @@ export default function ApuracaoLPEmpresa() {
       const rows = meses.map((m, i) => ({ escritorio_id: ownerUserId, empresa_id: empresaId, ano, mes: i + 1, ...m, updated_by: user?.id, updated_at: new Date().toISOString() }));
       const { error } = await db.from("fiscal_apuracao_lp").upsert(rows, { onConflict: "empresa_id,ano,mes" });
       if (error) throw error;
+      if (tiposUsados.length) {
+        const receitas = tiposUsados.flatMap((tipo_id) => extras.map((e, i) => ({
+          escritorio_id: ownerUserId, empresa_id: empresaId, ano, mes: i + 1, tipo_id, valor: e[tipo_id] || 0, updated_at: new Date().toISOString(),
+        })));
+        const { error: eT } = await db.from("fiscal_receitas_tipo").upsert(receitas, { onConflict: "empresa_id,ano,mes,tipo_id" });
+        if (eT) throw eT;
+      }
       if (Math.abs(aliq - Number(dados.data.empresa.aliquota_iss ?? 0.03)) > 1e-9) {
         const { error: e } = await db.from("empresas").update({ aliquota_iss: aliq }).eq("id", empresaId);
         if (e) throw e;
@@ -88,15 +108,28 @@ export default function ApuracaoLPEmpresa() {
     if (!alterado) return;
     const t = setTimeout(() => salvarRef.current(), 1500);
     return () => clearTimeout(t);
-  }, [alterado, meses, iss]);
+  }, [alterado, meses, extras, tiposUsados, iss]);
 
-  if (dados.isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
-  if (dados.error || !dados.data) return <p className="text-sm text-destructive">Não foi possível carregar a apuração. Verifique se a migração foi aplicada.</p>;
+  if (dados.isLoading || tipos.isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
+  if (dados.error || tipos.error || !dados.data) return <p className="text-sm text-destructive">Não foi possível carregar a apuração. Verifique se a migração foi aplicada.</p>;
   const { empresa } = dados.data;
 
-  const editar = (i: number, k: keyof MesEntrada, v: string) => {
-    const n = Number(v.replace(/\./g, "").replace(",", ".")) || 0;
-    setMeses((ms) => ms.map((m, j) => (j === i ? { ...m, [k]: n } : m)));
+  const editar = (i: number, k: keyof MesEntrada, v: number | null) => {
+    setMeses((ms) => ms.map((m, j) => (j === i ? { ...m, [k]: v ?? 0 } : m)));
+    setAlterado(true);
+  };
+  const editarTipo = (i: number, id: string, v: number | null) => {
+    setExtras((es) => es.map((e, j) => (j === i ? { ...e, [id]: v ?? 0 } : e)));
+    setAlterado(true);
+  };
+  const usarTipo = (t: TipoReceita) => { setTiposUsados((u) => (u.includes(t.id) ? u : [...u, t.id])); setAlterado(true); };
+  const removerTipo = async (t: TipoReceita) => {
+    const total = extras.reduce((s, e) => s + (e[t.id] || 0), 0);
+    if (total && !window.confirm(`Remover "${t.nome}" desta apuração? Os valores de ${ano} (${brl(total)}) serão apagados.`)) return;
+    const { error } = await db.from("fiscal_receitas_tipo").delete().eq("empresa_id", empresaId).eq("ano", ano).eq("tipo_id", t.id);
+    if (error) { toast.error(error.message); return; }
+    setTiposUsados((u) => u.filter((id) => id !== t.id));
+    setExtras((es) => es.map(({ [t.id]: _, ...resto }) => resto));
     setAlterado(true);
   };
 
@@ -114,7 +147,7 @@ export default function ApuracaoLPEmpresa() {
     if ((alterado || status === "erro") && !(await salvar())) { toast.error("Não foi possível salvar. O relatório não foi gerado."); return; }
     try {
       const { gerarRelatorioApuracao } = await import("@/lib/fiscal/apuracao-pdf");
-      gerarRelatorioApuracao({ empresa, ano, aliquotaIss: aliq, meses }).save(`Apuracao_LP_${empresa.razao_social.replace(/[^\w]+/g, "_")}_${ano}.pdf`);
+      gerarRelatorioApuracao({ empresa, ano, aliquotaIss: aliq, meses, tipos: tiposEmpresa, extras }).save(`Apuracao_LP_${empresa.razao_social.replace(/[^\w]+/g, "_")}_${ano}.pdf`);
       toast.success("Relatório gerado. Confira a pasta de downloads.");
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -138,7 +171,8 @@ export default function ApuracaoLPEmpresa() {
     { name: "IRPJ", value: r.totais.irpj }, { name: "CSLL", value: r.totais.csll },
     { name: "PIS", value: r.totais.pis }, { name: "COFINS", value: r.totais.cofins }, { name: "ISS", value: r.totais.iss },
   ];
-  const receitaTri = r.trimestral.map((t, i) => ({ tri: `${i + 1}º Tri`, Mercadorias: t.receitaMercadorias, Serviços: t.receitaServicos }));
+  const receitaTri = r.trimestral.map((t, i) => ({ tri: `${i + 1}º Tri`, Mercadorias: t.receitaMercadorias, Serviços: t.receitaServicos, Outras: t.receitaOutros }));
+  const temOutros = r.trimestral.some((t) => t.receitaOutros);
   const guias = guiasDoAno(r, ano);
   const kfmt = (v: number) => (v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 0 }) + "k";
 
@@ -199,10 +233,33 @@ export default function ApuracaoLPEmpresa() {
                 </thead>
                 <tbody>
                   {CAMPOS_ENTRADA.map((c) => (
-                    <tr key={c.key} className="border-t">
-                      <td className="sticky left-0 z-10 bg-card px-3 py-1.5">{c.label}</td>
-                      {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero valor={m[c.key]} onChange={(v) => editar(i, c.key, v)} /></td>)}
-                    </tr>
+                    <Fragment key={c.key}>
+                      <tr className="border-t">
+                        <td className="sticky left-0 z-10 bg-card px-3 py-1.5">{c.label}</td>
+                        {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${c.label}, ${MESES[i]}`} valor={m[c.key]} onChange={(v) => editar(i, c.key, v)} /></td>)}
+                      </tr>
+                      {c.key === "rec_exterior" && (
+                        <>
+                          {tiposEmpresa.map((t) => (
+                            <tr key={t.id} className="border-t">
+                              <td className="sticky left-0 z-10 bg-card px-3 py-1.5">
+                                <span className="flex items-center justify-between gap-2">
+                                  <span>{t.nome}<span className="block text-xs text-muted-foreground">{regraDoTipo(t)}</span></span>
+                                  <button type="button" className="text-muted-foreground hover:text-destructive" title={`Remover ${t.nome}`} aria-label={`Remover ${t.nome}`} onClick={() => removerTipo(t)}><X className="h-3.5 w-3.5" /></button>
+                                </span>
+                              </td>
+                              {extras.map((e, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${t.nome}, ${MESES[i]}`} valor={e[t.id] ?? 0} onChange={(v) => editarTipo(i, t.id, v)} /></td>)}
+                            </tr>
+                          ))}
+                          <tr className="border-t">
+                            <td className="sticky left-0 z-10 bg-card px-1 py-1" colSpan={1}>
+                              <Button variant="ghost" size="sm" className="text-primary" onClick={() => setTiposAberto(true)}><Plus className="mr-1 h-4 w-4" />Tipo de receita</Button>
+                            </td>
+                            <td colSpan={12} />
+                          </tr>
+                        </>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -249,6 +306,7 @@ export default function ApuracaoLPEmpresa() {
                 <Legend />
                 <Bar dataKey="Mercadorias" fill="#3B82F6" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="Serviços" fill="#10143D" radius={[4, 4, 0, 0]} />
+                {temOutros && <Bar dataKey="Outras" fill="#F59E0B" radius={[4, 4, 0, 0]} />}
               </BarChart>
             </ResponsiveContainer>
           </Painel>
@@ -270,6 +328,8 @@ export default function ApuracaoLPEmpresa() {
           <TabelaMensal r={r} aliq={aliq} />
         </TabsContent>
       </Tabs>
+
+      <TiposReceitaDialog aberto={tiposAberto} onOpenChange={setTiposAberto} tipos={tipos.data ?? []} emUso={tiposUsados} onUsar={usarTipo} />
     </div>
   );
 }
@@ -342,55 +402,21 @@ function TabelaGuias({ guias }: { guias: Guia[] }) {
   );
 }
 
-function CelulaNumero({ valor, onChange }: { valor: number; onChange: (v: string) => void }) {
-  const [txt, setTxt] = useState(valor ? num(valor) : "");
-  const [foco, setFoco] = useState(false);
-  useEffect(() => { if (!foco) setTxt(valor ? num(valor) : ""); }, [valor, foco]);
-  return (
-    <input
-      className="h-8 w-full rounded-md border border-transparent bg-transparent px-2 text-right tabular-nums outline-none hover:border-input focus:border-primary focus:bg-background"
-      value={txt}
-      inputMode="decimal"
-      onFocus={() => setFoco(true)}
-      onBlur={() => { setFoco(false); if (txt !== (valor ? num(valor) : "")) onChange(txt); }}
-      onChange={(e) => setTxt(e.target.value)}
-      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-    />
-  );
-}
-
-function Kpi({ titulo, valor, destaque }: { titulo: string; valor: string; destaque?: boolean }) {
-  return (
-    <Card className={destaque ? "border-0 bg-[#ED3237] text-white" : ""}>
-      <CardContent className="p-5">
-        <p className={destaque ? "text-sm opacity-90" : "text-sm text-muted-foreground"}>{titulo}</p>
-        <p className="mt-1 text-2xl font-semibold tabular-nums">{valor}</p>
-      </CardContent>
-    </Card>
-  );
-}
-
-function Painel({ titulo, children, className = "" }: { titulo: string; children: React.ReactNode; className?: string }) {
-  return (
-    <Card className={className}>
-      <CardHeader className="pb-2"><CardTitle className="text-base">{titulo}</CardTitle></CardHeader>
-      <CardContent>{children}</CardContent>
-    </Card>
-  );
-}
-
-const LINHAS_TRI: { k: keyof ResultadoTrimestre; label: string; forte?: boolean; grupo?: string }[] = [
+const LINHAS_TRI: { k: keyof ResultadoTrimestre; label: string; forte?: boolean; grupo?: string; opcional?: boolean }[] = [
   { k: "receitaMercadorias", label: "Receita acumulada no trimestre - Mercadorias", grupo: "IRPJ" },
   { k: "receitaServicos", label: "Receita acumulada no trimestre - Serviços" },
+  { k: "receitaOutros", label: "Receita acumulada no trimestre - Outras presunções", opcional: true },
   { k: "receitaTotal", label: "Total receitas acumuladas no trimestre", forte: true },
   { k: "ateLimite", label: "Receita até R$ 1.250.000,00" },
   { k: "excedente", label: "Excedente R$ 1.250.000,00" },
   { k: "excedenteComercio", label: "Excedente - Comércio" },
   { k: "excedenteServico", label: "Excedente - Serviço" },
+  { k: "excedenteOutros", label: "Excedente - Outras presunções", opcional: true },
   { k: "bcIr32", label: "BC IR 32% - Serviços" },
   { k: "bcIr352", label: "BC IR 35,2% - Serviços" },
   { k: "bcIr8", label: "BC IR 8% - Comércio" },
   { k: "bcIr88", label: "BC IR 8,8% - Comércio" },
+  { k: "bcIrOutros", label: "BC IR - Outras presunções", opcional: true },
   { k: "outrasReceitas", label: "Outras receitas" },
   { k: "baseIr", label: "Base de cálculo presumida do IR", forte: true },
   { k: "irpj15", label: "IRPJ 15%" },
@@ -402,6 +428,7 @@ const LINHAS_TRI: { k: keyof ResultadoTrimestre; label: string; forte?: boolean;
   { k: "irPagar", label: "IR a pagar (quota única) - DARF 2089", forte: true },
   { k: "csllMercadorias", label: "Lucro presumido CSLL 12% - Mercadorias", grupo: "CSLL" },
   { k: "csllServicos", label: "Lucro presumido CSLL 32% - Serviços" },
+  { k: "csllOutros", label: "Lucro presumido CSLL - Outras presunções", opcional: true },
   { k: "outrasReceitas", label: "Outras receitas" },
   { k: "baseCsll", label: "Base de cálculo presumida da CSLL", forte: true },
   { k: "csll9", label: "CSLL 9%" },
@@ -423,7 +450,7 @@ function TabelaTrimestral({ tri }: { tri: ResultadoTrimestre[] }) {
             </tr>
           </thead>
           <tbody>
-            {LINHAS_TRI.map((l, idx) => (
+            {LINHAS_TRI.filter((l) => !l.opcional || tri.some((t) => t[l.k])).map((l, idx) => (
               <Fragment key={idx}>
                 {l.grupo && <tr className="bg-muted"><td colSpan={6} className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-[#ED3237]">{l.grupo}</td></tr>}
                 <tr className={"border-t " + (l.forte ? "font-semibold" : "")}>
@@ -453,8 +480,9 @@ function TabelaTrimestral({ tri }: { tri: ResultadoTrimestre[] }) {
 function TabelaMensal({ r, aliq }: { r: ReturnType<typeof calcularAno>; aliq: number }) {
   const linhas: { label: string; v: (i: number) => number; forte?: boolean }[] = [
     { label: "Total receitas vendas", v: (i) => r.mensal[i].totalReceitas },
-    { label: "Base de cálculo PIS/COFINS", v: (i) => r.mensal[i].basePis },
+    { label: "Base de cálculo PIS", v: (i) => r.mensal[i].basePis },
     { label: "PIS 0,65% - DARF 8109", v: (i) => r.mensal[i].pis, forte: true },
+    { label: "Base de cálculo COFINS", v: (i) => r.mensal[i].baseCofins },
     { label: "COFINS 3% - DARF 2172", v: (i) => r.mensal[i].cofins, forte: true },
     { label: "Base de cálculo ISS", v: (i) => r.mensal[i].baseIss },
     { label: `ISS ${(aliq * 100).toLocaleString("pt-BR")}%`, v: (i) => r.mensal[i].iss, forte: true },

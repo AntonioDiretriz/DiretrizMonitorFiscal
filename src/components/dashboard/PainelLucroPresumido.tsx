@@ -6,23 +6,12 @@ import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveCo
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { db } from "@/lib/dp/db";
-import { CAMPOS_ENTRADA, MESES, brl, calcularAno, guiasDoAno, mesVazio, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
+import { calcularEmpresaLP, carregarApuracoesLP, paginar } from "@/lib/fiscal/dados";
+import { MESES, brl, guiasDoAno } from "@/lib/fiscal/lucro-presumido";
 
 const CORES = ["#10143D", "#ED3237", "#3B82F6", "#F59E0B", "#10B981"];
 const TRIBUTOS = ["IRPJ", "CSLL", "PIS", "COFINS", "ISS"] as const;
 type Empresa = { id: string; razao_social: string; aliquota_iss: number | null };
-type LinhaApuracao = { empresa_id: string; mes: number } & Record<string, unknown>;
-
-/** O Supabase devolve no máximo 1000 linhas por consulta: busca em páginas. */
-async function paginar<T>(consulta: (de: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>): Promise<T[]> {
-  const out: T[] = [];
-  for (let de = 0; ; de += 1000) {
-    const { data, error } = await consulta(de);
-    if (error) throw error;
-    out.push(...((data ?? []) as T[]));
-    if (!data || data.length < 1000) return out;
-  }
-}
 
 const pct = (v: number) => (v * 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + "%";
 const kfmt = (v: number) => (v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 0 }) + "k";
@@ -36,27 +25,20 @@ export function PainelLucroPresumido() {
   const dados = useQuery({
     queryKey: ["dashboard-lp", ano],
     queryFn: async () => {
-      const [empresas, linhas] = await Promise.all([
+      const [empresas, apuracoes] = await Promise.all([
         paginar<Empresa>((de) => db.from("empresas").select("id, razao_social, aliquota_iss").order("id").range(de, de + 999)),
-        paginar<LinhaApuracao>((de) => db.from("fiscal_apuracao_lp").select("*").eq("ano", ano).order("id").range(de, de + 999)),
+        carregarApuracoesLP(ano),
       ]);
-      return { empresas, linhas };
+      return { empresas, apuracoes };
     },
   });
 
   const consolidado = useMemo(() => {
     if (!dados.data) return null;
-    const porEmpresa = new Map<string, MesEntrada[]>();
-    for (const row of dados.data.linhas) {
-      const ms = porEmpresa.get(row.empresa_id) ?? Array.from({ length: 12 }, mesVazio);
-      for (const c of CAMPOS_ENTRADA) ms[row.mes - 1][c.key] = Number(row[c.key]) || 0;
-      porEmpresa.set(row.empresa_id, ms);
-    }
-    const nomes = new Map(dados.data.empresas.map((e) => [e.id, e]));
-    const empresas = [...porEmpresa.entries()].map(([id, ms]) => {
-      const e = nomes.get(id);
-      const r = calcularAno(ms, Number(e?.aliquota_iss ?? 0.03));
-      return { id, nome: e?.razao_social ?? "—", r, guias: guiasDoAno(r, ano) };
+    const { apuracoes } = dados.data;
+    const empresas = dados.data.empresas.flatMap((e) => {
+      const r = calcularEmpresaLP(apuracoes, e.id, e.aliquota_iss);
+      return r ? [{ id: e.id, nome: e.razao_social, r, guias: guiasDoAno(r, ano) }] : [];
     }).filter((x) => x.r.totais.receita > 0 || x.r.totais.impostos > 0);
 
     const mensal = MESES.map((mes, m) => {
@@ -69,6 +51,7 @@ export function PainelLucroPresumido() {
       tri: `${i + 1}º Tri`,
       Mercadorias: empresas.reduce((s, e) => s + e.r.trimestral[i].receitaMercadorias, 0),
       Serviços: empresas.reduce((s, e) => s + e.r.trimestral[i].receitaServicos, 0),
+      Outras: empresas.reduce((s, e) => s + e.r.trimestral[i].receitaOutros, 0),
     }));
     const receita = empresas.reduce((s, e) => s + e.r.totais.receita, 0);
     const impostos = composicao.reduce((s, c) => s + c.value, 0);
@@ -147,6 +130,7 @@ export function PainelLucroPresumido() {
                   <Legend />
                   <Bar dataKey="Mercadorias" fill="#3B82F6" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="Serviços" fill="#10143D" radius={[4, 4, 0, 0]} />
+                  {consolidado.receitaTri.some((t) => t.Outras) && <Bar dataKey="Outras" fill="#F59E0B" radius={[4, 4, 0, 0]} />}
                 </BarChart>
               </ResponsiveContainer>
             </Painel>

@@ -58,6 +58,8 @@ import AdmissaoPublica from "./pages/dp/AdmissaoPublica";
 import PortalFolha from "./pages/dp/PortalFolha";
 import ApuracaoLP from "./pages/fiscal/ApuracaoLP";
 import ApuracaoLPEmpresa from "./pages/fiscal/ApuracaoLPEmpresa";
+import ApuracaoLR from "./pages/fiscal/ApuracaoLR";
+import ApuracaoLREmpresa from "./pages/fiscal/ApuracaoLREmpresa";
 import { ModuloGuard } from "@/components/ModuloGuard";
 
 const queryClient = new QueryClient();
@@ -131,6 +133,8 @@ const App = () => (
               <Route path="/dp/vr" element={<ModuloGuard modulo="dp:vr"><DpFolha key="vr" modulo="vr" /></ModuloGuard>} />
               <Route path="/dp/competencia/:id" element={<DpCompetencia />} />
               <Route path="/fiscal/apuracao-lp" element={<ModuloGuard modulo="fiscal:apuracao-lp"><ApuracaoLP /></ModuloGuard>} />
+              <Route path="/fiscal/apuracao-lr" element={<ModuloGuard modulo="fiscal:apuracao-lr"><ApuracaoLR /></ModuloGuard>} />
+              <Route path="/fiscal/apuracao-lr/:empresaId/:ano" element={<ModuloGuard modulo="fiscal:apuracao-lr"><ApuracaoLREmpresa /></ModuloGuard>} />
               <Route path="/fiscal/apuracao-lp/:empresaId/:ano" element={<ModuloGuard modulo="fiscal:apuracao-lp"><ApuracaoLPEmpresa /></ModuloGuard>} />
             </Route>
             <Route path="*" element={<NotFound />} />
