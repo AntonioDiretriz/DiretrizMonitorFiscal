@@ -21,6 +21,8 @@ import { useToast } from "@/hooks/use-toast";
 import type { Tables } from "@/integrations/supabase/types";
 import * as XLSX from "xlsx";
 import { ImportarRelacaoDominio } from "@/components/empresas/ImportarRelacaoDominio";
+import { CompletarEnderecos } from "@/components/empresas/CompletarEnderecos";
+import { CAMPOS_ENDERECO, buscarCnpj } from "@/lib/empresas/cnpj";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -388,6 +390,7 @@ export default function Empresas() {
   const [situacao,   setSituacao]   = useState<"ativas" | "inativas" | "todas">("ativas");
   const [metricas,   setMetricas]   = useState({ total: 0, ativas: 0, inativas: 0 });
   const [importarDominioAberto, setImportarDominioAberto] = useState(false);
+  const [enderecosAberto, setEnderecosAberto] = useState(false);
 
   const [socios,    setSocios]    = useState<Socio[]>([]);
   const [socioForm, setSocioForm] = useState<Socio>(EMPTY_SOCIO);
@@ -639,43 +642,13 @@ export default function Empresas() {
     if (cnpjNumeric.length !== 14) return;
     setLoadingCnpj(true);
     try {
-      // 1. Tenta BrasilAPI
-      let razao_social = "", cep = "", logradouro = "", numero = "", complemento = "", bairro = "", municipio = "", uf = "";
-
-      const r1 = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpjNumeric}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
-      if (r1?.ok) {
-        const d = await r1.json();
-        razao_social = d.razao_social || "";
-        cep          = d.cep?.replace(/\D/g, "") || "";
-        logradouro   = d.logradouro   || "";
-        numero       = d.numero       || "";
-        complemento  = d.complemento  || "";
-        bairro       = d.bairro       || "";
-        municipio    = d.municipio    || "";
-        uf           = d.uf           || "";
-      } else {
-        // 2. Fallback: cnpj.ws
-        const r2 = await fetch(`https://publica.cnpj.ws/cnpj/${cnpjNumeric}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
-        if (!r2?.ok) throw new Error("não encontrado");
-        const d = await r2.json();
-        const est = d.estabelecimento ?? {};
-        razao_social = d.razao_social || "";
-        cep          = est.cep?.replace(/\D/g, "") || "";
-        logradouro   = est.logradouro   || "";
-        numero       = est.numero       || "";
-        complemento  = est.complemento  || "";
-        bairro       = est.bairro       || "";
-        municipio    = est.municipio?.nome || "";
-        uf           = est.estado?.sigla  || "";
-      }
-
-      const endereco = { cep, logradouro, numero, complemento, bairro, municipio, uf };
+      const { razao_social, endereco } = await buscarCnpj(cnpjNumeric);
       setForm(prev => {
         // A janela pode ter mudado de empresa enquanto a consulta rodava
         if (prev.cnpj.replace(/\D/g, "") !== cnpjNumeric) return prev;
         const novo = { ...prev };
         if (modo === "novo" && razao_social) novo.razao_social = razao_social;
-        for (const k of Object.keys(endereco) as (keyof typeof endereco)[]) {
+        for (const k of CAMPOS_ENDERECO) {
           if (endereco[k] && (modo !== "completar" || !prev[k])) novo[k] = endereco[k];
         }
         return novo;
@@ -1075,12 +1048,12 @@ export default function Empresas() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Empresas</h1>
           <p className="text-muted-foreground">Gerencie as empresas monitoradas</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ExportButton
             data={filtered}
             filename="empresas"
@@ -1097,6 +1070,10 @@ export default function Empresas() {
             ]}
           />
 
+          {PODE_EDITAR && (
+            <Button variant="outline" onClick={() => setEnderecosAberto(true)}><MapPin className="mr-2 h-4 w-4" /> Completar endereços</Button>
+          )}
+          <CompletarEnderecos aberto={enderecosAberto} onOpenChange={setEnderecosAberto} onConcluido={loadEmpresas} />
           {PODE_INCLUIR && PODE_EDITAR && (
             <Button variant="outline" onClick={() => setImportarDominioAberto(true)}><FileUp className="mr-2 h-4 w-4" /> Importar do Domínio</Button>
           )}
