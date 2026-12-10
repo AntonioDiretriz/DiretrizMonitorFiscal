@@ -629,14 +629,20 @@ export default function Empresas() {
 
   // ── CNPJ lookup (BrasilAPI) ───────────────────────────────────────────────
 
-  const fetchCnpjData = async (cnpjNumeric: string) => {
+  /**
+   * Consulta o CNPJ e preenche o formulário:
+   *  - "novo":      razão social e endereço (ao digitar o CNPJ)
+   *  - "endereco":  substitui só o endereço (botão da aba Endereço)
+   *  - "completar": preenche só o que está vazio no endereço (ao abrir a edição)
+   */
+  const fetchCnpjData = async (cnpjNumeric: string, modo: "novo" | "endereco" | "completar" = "novo") => {
     if (cnpjNumeric.length !== 14) return;
     setLoadingCnpj(true);
     try {
       // 1. Tenta BrasilAPI
       let razao_social = "", cep = "", logradouro = "", numero = "", complemento = "", bairro = "", municipio = "", uf = "";
 
-      const r1 = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpjNumeric}`).catch(() => null);
+      const r1 = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpjNumeric}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
       if (r1?.ok) {
         const d = await r1.json();
         razao_social = d.razao_social || "";
@@ -649,7 +655,7 @@ export default function Empresas() {
         uf           = d.uf           || "";
       } else {
         // 2. Fallback: cnpj.ws
-        const r2 = await fetch(`https://publica.cnpj.ws/cnpj/${cnpjNumeric}`).catch(() => null);
+        const r2 = await fetch(`https://publica.cnpj.ws/cnpj/${cnpjNumeric}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
         if (!r2?.ok) throw new Error("não encontrado");
         const d = await r2.json();
         const est = d.estabelecimento ?? {};
@@ -663,18 +669,18 @@ export default function Empresas() {
         uf           = est.estado?.sigla  || "";
       }
 
-      setForm(prev => ({
-        ...prev,
-        razao_social: razao_social || prev.razao_social,
-        cep:          cep          || prev.cep,
-        logradouro:   logradouro   || prev.logradouro,
-        numero:       numero       || prev.numero,
-        complemento:  complemento  || prev.complemento,
-        bairro:       bairro       || prev.bairro,
-        municipio:    municipio    || prev.municipio,
-        uf:           uf           || prev.uf,
-      }));
-      toast({ title: "Dados encontrados!" });
+      const endereco = { cep, logradouro, numero, complemento, bairro, municipio, uf };
+      setForm(prev => {
+        // A janela pode ter mudado de empresa enquanto a consulta rodava
+        if (prev.cnpj.replace(/\D/g, "") !== cnpjNumeric) return prev;
+        const novo = { ...prev };
+        if (modo === "novo" && razao_social) novo.razao_social = razao_social;
+        for (const k of Object.keys(endereco) as (keyof typeof endereco)[]) {
+          if (endereco[k] && (modo !== "completar" || !prev[k])) novo[k] = endereco[k];
+        }
+        return novo;
+      });
+      toast(modo === "novo" ? { title: "Dados encontrados!" } : { title: "Endereço preenchido pelo CNPJ", description: "Confira e clique em Salvar Alterações." });
     } catch {
       toast({ title: "CNPJ não encontrado nas bases consultadas. Preencha os dados manualmente.", variant: "destructive" });
     } finally {
@@ -754,6 +760,8 @@ export default function Empresas() {
     loadPcContas(emp.id);
     loadCbsEmpresa(emp.id);
     setDialogOpen(true);
+    // Empresa sem endereço (ex.: importada do Domínio): completa pelo CNPJ
+    if (!e.cep && !e.logradouro) fetchCnpjData(emp.cnpj.replace(/\D/g, ""), "completar");
   };
 
   // ── Submit ────────────────────────────────────────────────────────────────
@@ -1217,6 +1225,11 @@ export default function Empresas() {
 
                   {/* ── Tab: Endereço ── */}
                   <TabsContent value="endereco" className="space-y-4 pt-4">
+                    <Button type="button" variant="outline" size="sm" disabled={loadingCnpj || form.cnpj.replace(/\D/g, "").length !== 14}
+                      onClick={() => fetchCnpjData(form.cnpj.replace(/\D/g, ""), "endereco")}>
+                      {loadingCnpj ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Search className="mr-2 h-4 w-4" />}
+                      {loadingCnpj ? "Buscando…" : "Buscar endereço pelo CNPJ"}
+                    </Button>
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
                         <Label className="flex items-center gap-2">
