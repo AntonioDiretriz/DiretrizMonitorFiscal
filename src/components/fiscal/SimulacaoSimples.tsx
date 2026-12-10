@@ -6,12 +6,13 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { CelulaNumero, Painel } from "@/components/fiscal/ApuracaoUI";
 import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import { montarExtras, montarMeses, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
 import { CAMPOS_ENTRADA, MESES, RECEITAS_FIXAS, brl, num, type ConfigLP, type MesEntrada, type ReceitasTipo, type TipoReceita } from "@/lib/fiscal/lucro-presumido";
-import { PREMISSAS_PADRAO, anexoPadrao, simular, type AnexoEscolhido, type Premissas } from "@/lib/fiscal/simples-nacional";
+import { PREMISSAS_PADRAO, anexoPadrao, simular, simularProLaboreMaior, type AnexoEscolhido, type Premissas } from "@/lib/fiscal/simples-nacional";
 
 const ANEXOS_TXT: [AnexoEscolhido, string][] = [
   ["I", "Anexo I · Comércio"], ["II", "Anexo II · Indústria"], ["III", "Anexo III · Serviços"], ["IV", "Anexo IV · Serviços (INSS por fora)"], ["V", "Anexo V · Serviços"], ["fatorR", "III ou V, pelo Fator R"],
@@ -48,7 +49,11 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
     if (error) toast.error("As premissas não foram salvas", { description: error.message });
     else qc.setQueryData(["fiscal-simulacao", empresaId, ano], (d: typeof base.data) => d && { ...d, premissas: novo });
   };
-  const s = useMemo(() => simular({ ano, atual: { meses, extras }, anterior: base.data?.anterior ?? null, iss, tipos, cfg, premissas: pr }), [ano, meses, extras, base.data, iss, tipos, cfg, pr]);
+  const { s, maior } = useMemo(() => {
+    const entrada = { ano, atual: { meses, extras }, anterior: base.data?.anterior ?? null, iss, tipos, cfg, premissas: pr };
+    const s = simular(entrada);
+    return { s, maior: simularProLaboreMaior(entrada, s) };
+  }, [ano, meses, extras, base.data, iss, tipos, cfg, pr]);
 
   if (base.isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>;
   if (base.error) return <p className="text-sm text-destructive">Não foi possível carregar a simulação.</p>;
@@ -69,6 +74,7 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
     ["Impostos federais e ISS / DAS", s.presumido.impostos, s.simples.das],
     ["INSS patronal fora da guia", s.presumido.encargos, s.simples.cpp],
     ["ICMS (e ISS, no Simples) fora da guia", s.presumido.icms, s.simples.issIcmsFora],
+    ["INSS e IR do sócio (sobre o pró-labore)", s.socio.total, s.socio.total],
     ["Total", s.presumido.total, s.simples.total],
   ];
   return (
@@ -78,22 +84,39 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
           <p className="text-sm text-muted-foreground">Resultado com {s.mesesComReceita} {s.mesesComReceita === 1 ? "mês lançado" : "meses lançados"} de {ano}</p>
           <p className="text-2xl font-semibold">{s.impedimento ? "Não pode optar pelo Simples" : simplesMelhor ? "Simples Nacional sai mais barato" : "Lucro Presumido sai mais barato"}</p>
           <p className="text-sm">{s.impedimento ?? <>Diferença de <b>{brl(Math.abs(dif))}</b> no período ({pct(Math.abs(dif) / s.receita)} da receita).</>}</p>
-          {pr.folhaMensal === 0 && <p className="flex items-center gap-2 pt-1 text-sm font-medium text-red-600"><AlertTriangle className="h-4 w-4 shrink-0" />A folha está zerada. Sem ela, o resultado pode estar errado: informe abaixo.</p>}
+          {pr.folhaMensal + pr.proLabore === 0 && <p className="flex items-center gap-2 pt-1 text-sm font-medium text-red-600"><AlertTriangle className="h-4 w-4 shrink-0" />A folha e o pró-labore estão zerados. Sem eles, o resultado pode estar errado: informe abaixo.</p>}
           {pr.icmsPct === 0 && meses.some((m) => m.rec_mercadorias || m.rec_monofasico) && <p className="flex items-center gap-2 text-sm font-medium text-red-600"><AlertTriangle className="h-4 w-4 shrink-0" />A empresa vende mercadorias e o ICMS está zerado. No Simples ele já está na guia: informe abaixo.</p>}
         </CardContent>
       </Card>
 
+      {maior && (
+        <Card><CardContent className="space-y-1 p-5 text-sm">
+          <p className="font-semibold">{maior.ganho > 0 ? `Aumentar o pró-labore economiza ${brl(maior.ganho)} no Simples` : "Aumentar o pró-labore para chegar ao Anexo III não compensa"}</p>
+          <p>Para o Fator R chegar a 28% em todos os meses, o pró-labore precisa ir de {brl(pr.proLabore)} para <b>{brl(maior.proLabore)}</b> por mês. O DAS cai {brl(s.simples.das - maior.simulacao.simples.das)} e o sócio paga {brl(maior.simulacao.socio.total - s.socio.total)} a mais de INSS e IR no período.
+            {maior.ganho > 0 && <> O Simples ficaria em {brl(maior.simulacao.simples.total)}, contra {brl(s.presumido.total)} do Presumido atual.</>}</p>
+        </CardContent></Card>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-2">
         <Painel titulo="Premissas">
           <div className="grid gap-4 sm:grid-cols-2">
-            {entrada("Folha por mês (R$)", pr.folhaMensal, (v) => mudar({ folhaMensal: v }), "Salários, pró-labore e FGTS.")}
-            {entrada("INSS patronal no Presumido (%)", pr.encargosPct, (v) => mudar({ encargosPct: v }), "20% + RAT + terceiros.")}
+            {entrada("Folha dos empregados por mês (R$)", pr.folhaMensal, (v) => mudar({ folhaMensal: v }), "Salários e FGTS, sem o pró-labore.")}
+            {entrada("INSS patronal no Presumido (%)", pr.encargosPct, (v) => mudar({ encargosPct: v }), "Sobre os empregados: 20% + RAT + terceiros.")}
             {entrada("ICMS no Presumido (%)", pr.icmsPct, (v) => mudar({ icmsPct: v }), "Média paga sobre a venda de mercadorias.")}
             {s.origemRbt12 === "lancamentos"
               ? <div className="space-y-1.5"><p className="text-sm font-medium">Receita dos 12 meses anteriores</p><p className="text-xs text-muted-foreground">Calculada com os lançamentos de {ano - 1}.</p></div>
               : entrada(`Receita total de ${ano - 1} (R$)`, pr.rbt12Anterior ?? 0, (v) => mudar({ rbt12Anterior: v || null }), "Deixe vazio se a empresa começou neste ano.")}
           </div>
-          <div className="mt-5 space-y-3">
+          <div className="mt-5 space-y-4 border-t pt-4">
+            <p className="text-sm font-semibold">Sócios</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {entrada("Pró-labore por mês, de todos (R$)", pr.proLabore, (v) => mudar({ proLabore: v }), "No Presumido, a empresa paga 20% de INSS sobre ele.")}
+              {entrada("Quantos sócios recebem", pr.socios, (v) => mudar({ socios: Math.max(1, Math.round(v)) }), "Para calcular o INSS e o IR de cada um.")}
+              {entrada("Receita anual das outras empresas dos sócios (R$)", pr.receitaOutrasEmpresas, (v) => mudar({ receitaOutrasEmpresas: v }), "Conta no limite do Simples se a outra empresa é do Simples ou o sócio tem mais de 10% dela.")}
+              <label className="flex items-center gap-2 self-center text-sm"><Switch checked={pr.socioImpeditivo} onCheckedChange={(v) => mudar({ socioImpeditivo: v })} />Há sócio pessoa jurídica ou que mora no exterior</label>
+            </div>
+          </div>
+          <div className="mt-5 space-y-3 border-t pt-4">
             {usadas.map((u) => (
               <div key={u.id} className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-sm">{u.nome}</Label>
@@ -109,7 +132,7 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
         <Painel titulo="Comparação no período">
           <table className="w-full text-sm">
             <thead><tr className="text-muted-foreground"><th className="py-2 text-left font-medium" /><th className="py-2 text-right font-medium">Presumido</th><th className="py-2 text-right font-medium">Simples</th></tr></thead>
-            <tbody>{linhas.map(([l, a, b], i) => <tr key={l} className={"border-t " + (i === 3 ? "font-semibold" : "")}><td className="py-2">{l}</td><td className="py-2 text-right tabular-nums">{num(a)}</td><td className="py-2 text-right tabular-nums">{num(b)}</td></tr>)}
+            <tbody>{linhas.map(([l, a, b], i) => <tr key={l} className={"border-t " + (i === linhas.length - 1 ? "font-semibold" : "")}><td className="py-2">{l}</td><td className="py-2 text-right tabular-nums">{num(a)}</td><td className="py-2 text-right tabular-nums">{num(b)}</td></tr>)}
               <tr className="border-t"><td className="py-2">Carga sobre a receita</td><td className="py-2 text-right tabular-nums">{pct(s.presumido.total / s.receita)}</td><td className="py-2 text-right tabular-nums">{pct(s.simples.total / s.receita)}</td></tr></tbody>
           </table>
           <div className="mt-4"><ResponsiveContainer width="100%" height={220}>
@@ -127,7 +150,7 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
           <tbody>{s.meses.map((m) => <tr key={m.mes} className="border-t"><td className="px-3 py-1.5">{MESES[m.mes]}</td><td className="px-3 py-1.5 text-right tabular-nums">{num(m.receita)}</td><td className="px-3 py-1.5 text-right tabular-nums">{num(m.rbt12)}</td><td className="px-3 py-1.5 text-right tabular-nums">{pct(m.aliquota)}</td><td className="px-3 py-1.5 text-right tabular-nums">{num(m.das)}</td></tr>)}</tbody>
         </table>
       </div></Card>
-      <p className="text-xs text-muted-foreground">Estimativa para apoiar a decisão. Não verifica atividades proibidas no Simples, sócio pessoa jurídica, participação dos sócios em outras empresas nem substituição tributária de ICMS. Aplicações financeiras ficam de fora dos dois lados, e retenções não são descontadas.</p>
+      <p className="text-xs text-muted-foreground">Estimativa para apoiar a decisão. Não verifica atividades proibidas no Simples nem substituição tributária de ICMS. O IR do sócio usa a tabela de 2026, sem dependentes, e a distribuição de lucros não entra na conta. Aplicações financeiras ficam de fora dos dois lados, e retenções não são descontadas.</p>
     </div>
   );
 }

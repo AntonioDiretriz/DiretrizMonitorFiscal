@@ -14,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  CAMPOS_ENTRADA, MESES, RECEITAS_FIXAS, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num,
+  CAMPOS_ENTRADA, MESES, RECEITAS_FIXAS, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, quotas,
   type Guia, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita,
 } from "@/lib/fiscal/lucro-presumido";
 import { carregarRegras, carregarTipos, extrasVazios, montarConfig, montarExtras, montarMeses, type LinhaConfigLP, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
@@ -448,10 +448,12 @@ function TabelaGuias({ guias }: { guias: Guia[] }) {
           </table>
         </div>
       </Card>
-      <p className="text-xs text-muted-foreground">Vencimentos ajustados para fim de semana; feriados não são considerados. IRPJ e CSLL em quota única (podem ser pagos em 3 quotas, ver Demonstrativos).</p>
+      <p className="text-xs text-muted-foreground">Vencimentos ajustados para fim de semana; feriados não são considerados. IRPJ e CSLL em quota única (podem ser pagos em até 3 quotas, nenhuma abaixo de R$ 1.000; ver Demonstrativos).</p>
     </div>
   );
 }
+
+const textoQuotas = (v: number) => { const q = quotas(v); return q.length ? `${q.length}x ${num(q[0])}` : "quota única"; };
 
 function BotaoRegra({ nome, onClick }: { nome: string; onClick: () => void }) {
   return <button type="button" className="shrink-0 text-muted-foreground hover:text-primary" title={`Mudar a regra de ${nome}`} aria-label={`Mudar a regra de ${nome}`} onClick={onClick}><Pencil className="h-3.5 w-3.5" /></button>;
@@ -516,13 +518,13 @@ function TabelaTrimestral({ tri }: { tri: ResultadoTrimestre[] }) {
               </Fragment>
             ))}
             <tr className="border-t bg-muted/60">
-              <td className="px-3 py-1.5">IR em 3 quotas (cada)</td>
-              {tri.map((t, i) => <td key={i} className="px-3 py-1.5 text-right tabular-nums">{num(t.irPagar / 3)}</td>)}
+              <td className="px-3 py-1.5">IR em quotas (cada)</td>
+              {tri.map((t, i) => <td key={i} className="px-3 py-1.5 text-right tabular-nums">{textoQuotas(t.irPagar)}</td>)}
               <td />
             </tr>
             <tr className="border-t bg-muted/60">
-              <td className="px-3 py-1.5">CSLL em 3 quotas (cada)</td>
-              {tri.map((t, i) => <td key={i} className="px-3 py-1.5 text-right tabular-nums">{num(t.csllPagar / 3)}</td>)}
+              <td className="px-3 py-1.5">CSLL em quotas (cada)</td>
+              {tri.map((t, i) => <td key={i} className="px-3 py-1.5 text-right tabular-nums">{textoQuotas(t.csllPagar)}</td>)}
               <td />
             </tr>
           </tbody>

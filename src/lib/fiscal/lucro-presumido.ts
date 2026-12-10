@@ -260,6 +260,21 @@ export function calcularAno(meses: MesEntrada[], aliquotaIss: number, tipos: Tip
   return { mensal, trimestral, totais: { ...totais, impostos, carga: totais.receita ? impostos / totais.receita : 0 } };
 }
 
+/** Provisão contábil mês a mês: quanto o IRPJ e a CSLL do trimestre crescem com cada mês. */
+export function provisaoMensal(meses: MesEntrada[], tipos: TipoReceita[] = [], extras: ReceitasTipo[] = [], cfg: ConfigLP = {}) {
+  const ate = (ini: number, m: number) => calcularTrimestre(meses.slice(ini, m + 1), tipos, extras.slice(ini, m + 1), cfg, ini);
+  return Array.from({ length: 12 }, (_, m) => {
+    const ini = Math.floor(m / 3) * 3, atual = ate(ini, m), ant = m > ini ? ate(ini, m - 1) : null;
+    return { irpj: atual.totalIr - (ant?.totalIr ?? 0), csll: atual.csll9 - (ant?.csll9 ?? 0) };
+  });
+}
+
+/** Quotas de IRPJ/CSLL: até 3, nenhuma abaixo de R$ 1.000 (Lei 9.430/1996, art. 5º). Vazio = só quota única. */
+export function quotas(valor: number): number[] {
+  const n = Math.min(3, Math.floor(valor / 1000));
+  return n < 2 ? [] : Array.from({ length: n }, () => valor / n);
+}
+
 export type Guia = {
   /** Mês de competência (0 = janeiro) */
   mes: number;

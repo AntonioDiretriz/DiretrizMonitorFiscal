@@ -41,8 +41,16 @@ export type AnexoEscolhido = Anexo | "fatorR";
 export type Premissas = {
   /** Anexo por receita (campo fixo ou id do tipo) */
   anexos: Record<string, AnexoEscolhido>;
-  /** Folha + pró-labore por mês, com FGTS, para o Fator R */
+  /** Folha dos empregados por mês, com FGTS (sem o pró-labore) */
   folhaMensal: number;
+  /** Pró-labore de todos os sócios, por mês */
+  proLabore: number;
+  /** Sócios que recebem pró-labore */
+  socios: number;
+  /** Receita anual das outras empresas dos sócios que entram no limite do Simples */
+  receitaOutrasEmpresas: number;
+  /** Sócio pessoa jurídica ou que mora no exterior: impede o Simples */
+  socioImpeditivo: boolean;
   /** Encargos patronais no Presumido, em % da folha (CPP 20% + RAT + terceiros) */
   encargosPct: number;
   /** ICMS pago hoje, em % da receita de mercadorias (a apuração do Presumido não inclui) */
@@ -51,7 +59,22 @@ export type Premissas = {
   rbt12Anterior: number | null;
 };
 export const anexoPadrao = (receita: string): AnexoEscolhido => (receita === "rec_mercadorias" || receita === "rec_monofasico" ? "I" : "fatorR");
-export const PREMISSAS_PADRAO: Premissas = { anexos: {}, folhaMensal: 0, encargosPct: 27.8, icmsPct: 0, rbt12Anterior: null };
+export const PREMISSAS_PADRAO: Premissas = { anexos: {}, folhaMensal: 0, proLabore: 0, socios: 1, receitaOutrasEmpresas: 0, socioImpeditivo: false, encargosPct: 27.8, icmsPct: 0, rbt12Anterior: null };
+
+// Pró-labore em 2026: Portaria MPS/MF 13/2026 (teto do INSS) e Lei 15.270/2025 (IR na fonte)
+const TETO_INSS = 8475.55;
+const FAIXAS_IR = [[2428.8, 0, 0], [2826.65, 0.075, 182.16], [3751.05, 0.15, 394.16], [4664.68, 0.225, 675.49], [Infinity, 0.275, 908.73]] as const;
+const INSS_PATRONAL_SOCIO = 0.2;
+/** INSS (11% até o teto) e IR na fonte de um sócio, por mês, sem dependentes. */
+export function descontosProLabore(valor: number) {
+  const inss = Math.min(valor, TETO_INSS) * 0.11;
+  const base = Math.max(0, valor - Math.max(inss, 607.2)); // desconto simplificado, se for melhor
+  const [, aliq, ded] = FAIXAS_IR.find(([ate]) => base <= ate)!;
+  const tabela = Math.max(0, base * aliq - ded);
+  if (valor <= 5000) return { inss, ir: 0 }; // isento desde 2026
+  const reducao = valor <= 7350 ? 978.62 - 0.133145 * valor : 0;
+  return { inss, ir: Math.max(0, tabela - Math.max(0, reducao)) };
+}
 
 export type DadosAno = { meses: MesEntrada[]; extras: ReceitasTipo[] };
 type Dividido = { interno: number; externo: number };
@@ -68,16 +91,22 @@ export type Simulacao = {
   receita: number;
   simples: { das: number; issIcmsFora: number; cpp: number; total: number };
   presumido: { impostos: number; icms: number; encargos: number; total: number };
+  /** INSS e IR descontados do pró-labore: igual nos dois regimes, já somado aos totais */
+  socio: { inss: number; ir: number; total: number };
+  /** Folha + pró-labore por mês que levaria todos os meses ao Anexo III. Nulo = já está ou não se aplica */
+  folhaParaAnexoIII: number | null;
   /** Motivo que impede a opção pelo Simples, se houver */
   impedimento: string | null;
   origemRbt12: "lancamentos" | "informada" | "inicio";
   mesesComReceita: number;
 };
 
-export function simular(a: {
+type Entrada = {
   ano: number; atual: DadosAno; anterior: DadosAno | null; iss: number; tipos: TipoReceita[]; cfg: ConfigLP; premissas: Premissas;
-}): Simulacao {
+};
+export function simular(a: Entrada): Simulacao {
   const pr = a.premissas;
+  const folhaTotal = pr.folhaMensal + pr.proLabore;
   const itensAno = (d: DadosAno, ano: number) => Array.from({ length: 12 }, (_, m) => (d.meses[m] ? tributaveis(itensDoMes(d.meses[m], m, a.iss, a.tipos, d.extras[m], { ...a.cfg, ano })) : []));
   const itens = itensAno(a.atual, a.ano);
   const doAno = itens.map(dividir);
@@ -106,7 +135,7 @@ export function simular(a: {
     const rbtInt = rbt(mes, "interno") || doAno[mes].interno * 12, rbtExt = rbt(mes, "externo") || doAno[mes].externo * 12;
     const total = rbtInt + rbtExt;
     const usaR = lista.some((i) => (pr.anexos[i.receita] ?? anexoPadrao(i.receita)) === "fatorR");
-    const fatorR = total ? (pr.folhaMensal * 12) / total : 0;
+    const fatorR = total ? (folhaTotal * 12) / total : 0;
     let das = 0, foraDoDas = 0, receitaIV = 0;
     for (const i of lista) {
       const esc = pr.anexos[i.receita] ?? anexoPadrao(i.receita);
@@ -127,7 +156,7 @@ export function simular(a: {
       if (anx === "IV") receitaIV += i.valor;
     }
     // Anexo IV não inclui a contribuição patronal (sem terceiros, que o Simples dispensa)
-    cppIV += pr.folhaMensal * Math.max(0, pr.encargosPct - 5.8) / 100 * (receitaIV / receita);
+    cppIV += (pr.folhaMensal * Math.max(0, pr.encargosPct - 5.8) / 100 + pr.proLabore * INSS_PATRONAL_SOCIO) * (receitaIV / receita);
     return [{ mes, receita, rbt12: total, aliquota: das / receita, fatorR: usaR ? fatorR : null, das, foraDoDas }];
   });
 
@@ -136,29 +165,50 @@ export function simular(a: {
   const tiposBase = a.tipos.filter((t) => !(t.presuncao_irpj >= 1 && t.presuncao_csll >= 1));
   const lp = calcularAno(bruto, a.iss, tiposBase, a.atual.extras, a.cfg);
   const icmsMes = (m: number) => itens[m].reduce((s, i) => s + (MERCADORIAS.includes(i.receita) ? i.valor : 0), 0) * pr.icmsPct / 100;
-  const encargoMes = (m: number) => (doAno[m].interno || doAno[m].externo ? pr.folhaMensal * pr.encargosPct / 100 : 0);
+  const encargoMes = (m: number) => (doAno[m].interno || doAno[m].externo ? pr.folhaMensal * pr.encargosPct / 100 + pr.proLabore * INSS_PATRONAL_SOCIO : 0);
   const soma = (f: (m: number) => number, de = 0, ate = 12) => { let s = 0; for (let m = de; m < ate; m++) s += f(m); return s; };
   const das = meses.reduce((s, m) => s + m.das, 0), issIcmsFora = meses.reduce((s, m) => s + m.foraDoDas, 0);
   const cppPorMes = comReceita ? cppIV / comReceita : 0;
+  const nSocios = Math.max(1, Math.round(pr.socios));
+  const desc = descontosProLabore(pr.proLabore / nSocios);
+  const socio = { inss: desc.inss * nSocios * comReceita, ir: desc.ir * nSocios * comReceita, total: 0 };
+  socio.total = socio.inss + socio.ir;
+  const socioMes = comReceita ? socio.total / comReceita : 0;
 
   const trimestres = [0, 1, 2, 3].map((t) => {
     const ms = meses.filter((m) => Math.floor(m.mes / 3) === t);
     const tri = lp.trimestral[t];
     return {
       receita: ms.reduce((s, m) => s + m.receita, 0),
-      simples: ms.reduce((s, m) => s + m.das + m.foraDoDas + cppPorMes, 0),
-      presumido: tri.irPagar + tri.csllPagar + soma((m) => lp.mensal[m].pis + lp.mensal[m].cofins + lp.mensal[m].iss + icmsMes(m) + encargoMes(m), t * 3, t * 3 + 3),
+      simples: ms.reduce((s, m) => s + m.das + m.foraDoDas + cppPorMes + socioMes, 0),
+      presumido: tri.irPagar + tri.csllPagar + soma((m) => lp.mensal[m].pis + lp.mensal[m].cofins + lp.mensal[m].iss + icmsMes(m) + encargoMes(m), t * 3, t * 3 + 3) + ms.length * socioMes,
     };
   });
   const presumido = { impostos: lp.totais.impostos, icms: soma(icmsMes), encargos: soma(encargoMes), total: 0 };
-  presumido.total = presumido.impostos + presumido.icms + presumido.encargos;
+  presumido.total = presumido.impostos + presumido.icms + presumido.encargos + socio.total;
+  const comR = meses.filter((m) => m.fatorR !== null);
+  const folhaParaAnexoIII = comR.some((m) => m.fatorR! < 0.28) ? Math.ceil(Math.max(...comR.map((m) => m.rbt12)) * 0.28 / 12 * 100 - 1e-6) / 100 : null;
 
   const maiorRbt = (k: keyof Dividido) => Math.max(0, doAno.reduce((s, x) => s + x[k], 0), ...(origemRbt12 === "inicio" ? [] : [historico.reduce((s, x) => s + x[k], 0)]));
   const lim = LIMITE_SIMPLES.toLocaleString("pt-BR");
-  const impedimento = maiorRbt("interno") > LIMITE_SIMPLES ? `A receita no mercado interno passa de R$ ${lim} no ano, o limite do Simples.`
-    : maiorRbt("externo") > LIMITE_SIMPLES ? `A receita de exportação passa de R$ ${lim} no ano, o limite do Simples.` : null;
+  const impedimento = pr.socioImpeditivo ? "A empresa tem sócio pessoa jurídica ou que mora no exterior."
+    : maiorRbt("interno") > LIMITE_SIMPLES ? `A receita no mercado interno passa de R$ ${lim} no ano, o limite do Simples.`
+    : maiorRbt("externo") > LIMITE_SIMPLES ? `A receita de exportação passa de R$ ${lim} no ano, o limite do Simples.`
+      : pr.receitaOutrasEmpresas > 0 && maiorRbt("interno") + pr.receitaOutrasEmpresas > LIMITE_SIMPLES ? `Somada às outras empresas dos sócios, a receita passa do limite do Simples.` : null;
   return {
     meses, trimestres, receita: meses.reduce((s, m) => s + m.receita, 0),
-    simples: { das, issIcmsFora, cpp: cppIV, total: das + issIcmsFora + cppIV }, presumido, impedimento, origemRbt12, mesesComReceita: comReceita,
+    simples: { das, issIcmsFora, cpp: cppIV, total: das + issIcmsFora + cppIV + socio.total }, presumido, socio, folhaParaAnexoIII, impedimento, origemRbt12, mesesComReceita: comReceita,
   };
+}
+
+/**
+ * E se o pró-labore subisse até a empresa cair no Anexo III? Compara com a situação atual,
+ * já descontando o INSS e o IR a mais que o sócio pagaria.
+ */
+export function simularProLaboreMaior(a: Entrada, atual: Simulacao): { proLabore: number; simulacao: Simulacao; ganho: number } | null {
+  if (atual.folhaParaAnexoIII === null || atual.impedimento) return null;
+  const proLabore = atual.folhaParaAnexoIII - a.premissas.folhaMensal;
+  if (proLabore <= a.premissas.proLabore) return null;
+  const simulacao = simular({ ...a, premissas: { ...a.premissas, proLabore } });
+  return { proLabore, simulacao, ganho: atual.simples.total - simulacao.simples.total };
 }

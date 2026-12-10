@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularAno, calcularMes, calcularTrimestre, guiasDoAno, mesVazio, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
+import { calcularAno, calcularMes, calcularTrimestre, guiasDoAno, mesVazio, provisaoMensal, quotas, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
 
 const m = (p: Partial<MesEntrada>): MesEntrada => ({ ...mesVazio(), ...p });
 
@@ -56,4 +56,20 @@ it("guias a recolher: PIS/COFINS dia 25 do mês seguinte e IRPJ/CSLL no último 
   expect(irT3.valor).toBeCloseTo(45000 * 0.32 * 0.15, 2);
   expect(g.find((x) => x.tributo === "PIS" && x.mes === 11)!.vencimento).toBe("2027-01-25");
   expect(g.filter((x) => x.tributo === "IRPJ")).toHaveLength(4);
+});
+
+it("provisão mensal igual ao modelo da planilha e soma o imposto do trimestre", () => {
+  // Documento "BELEZA 2026": fevereiro a abril
+  const meses = [59658.34, 47992.52, 81274.11, 71864.52].map((v) => ({ ...mesVazio(), rec_mercadorias: v }));
+  const p = provisaoMensal(Array.from({ length: 12 }, (_, i) => meses[i] ?? mesVazio()));
+  expect(p[1].irpj).toBeCloseTo(575.91, 2);
+  expect(p[2].irpj).toBeCloseTo(975.29, 2);
+  expect(p[3].irpj).toBeCloseTo(862.37, 2);
+  expect(p[1].csll).toBeCloseTo(518.32, 2);
+  expect(p[0].irpj + p[1].irpj + p[2].irpj).toBeCloseTo(2267.1, 2);
+});
+it("quotas: até 3, nenhuma abaixo de R$ 1.000", () => {
+  expect(quotas(1999)).toEqual([]);
+  expect(quotas(2267.1)).toHaveLength(2);
+  expect(quotas(3325.31)[0]).toBeCloseTo(1108.44, 2);
 });

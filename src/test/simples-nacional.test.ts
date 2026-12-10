@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ANEXOS, PREMISSAS_PADRAO, aliquotaEfetiva, simular, type Premissas } from "@/lib/fiscal/simples-nacional";
+import { ANEXOS, PREMISSAS_PADRAO, aliquotaEfetiva, descontosProLabore, simular, simularProLaboreMaior, type Premissas } from "@/lib/fiscal/simples-nacional";
 import { calcularAno, mesVazio, type MesEntrada } from "@/lib/fiscal/lucro-presumido";
 
 const ano = (m: Partial<MesEntrada>) => Array.from({ length: 12 }, () => ({ ...mesVazio(), ...m }));
@@ -47,5 +47,39 @@ describe("Simples Nacional", () => {
     const s = sim({ rec_servicos: 320000 });
     expect(s.impedimento).toBeNull();
     expect(s.simples.issIcmsFora).toBeCloseTo(320000 * 12 * 0.05, 2);
+  });
+});
+
+describe("Sócio na simulação", () => {
+  it("INSS de 11% até o teto e IR de 2026", () => {
+    expect(descontosProLabore(5000)).toMatchObject({ ir: 0 });
+    expect(descontosProLabore(5000).inss).toBeCloseTo(550, 2);
+    expect(descontosProLabore(20000).inss).toBeCloseTo(932.31, 2);
+    expect(descontosProLabore(20000).ir).toBeCloseTo((20000 - 932.3105) * 0.275 - 908.73, 2);
+    // Entre 5.000 e 7.350 a redução diminui: 5.900 → 193,06
+    expect(descontosProLabore(5900).ir).toBeCloseTo((5900 - 649) * 0.275 - 908.73 - 193.0645, 2);
+    expect(descontosProLabore(0)).toEqual({ inss: 0, ir: 0 });
+  });
+  it("pró-labore conta no Fator R e paga 20% de INSS no Presumido", () => {
+    const s = sim({ rec_servicos: 30000 }, { folhaMensal: 3000, proLabore: 5400, socios: 2 });
+    expect(s.meses[0].fatorR).toBeCloseTo(0.28, 6);
+    expect(s.folhaParaAnexoIII).toBeNull();
+    expect(s.presumido.encargos).toBeCloseTo((3000 * 0.278 + 5400 * 0.2) * 12, 2);
+    expect(s.socio.inss).toBeCloseTo(5400 * 0.11 * 12, 2);
+    expect(s.trimestres.reduce((t, x) => t + x.presumido, 0)).toBeCloseTo(s.presumido.total, 2);
+    expect(s.trimestres.reduce((t, x) => t + x.simples, 0)).toBeCloseTo(s.simples.total, 2);
+  });
+  it("sugere o pró-labore que leva ao Anexo III e mostra o ganho líquido", () => {
+    const m = Array.from({ length: 12 }, () => ({ ...mesVazio(), rec_servicos: 30000 }));
+    const e = { ano: 2026, atual: { meses: m, extras: [] }, anterior: { meses: m, extras: [] }, iss: 0.05, tipos: [], cfg: { ano: 2026 }, premissas: { ...PREMISSAS_PADRAO, folhaMensal: 2000, proLabore: 1621 } };
+    const r = simularProLaboreMaior(e, simular(e))!;
+    expect(r.proLabore).toBeCloseTo(6400, 2);
+    expect(r.simulacao.meses.every((x) => x.fatorR! >= 0.28)).toBe(true);
+    expect(r.ganho).toBeCloseTo(simular(e).simples.total - r.simulacao.simples.total, 6);
+  });
+  it("sócio impeditivo e outras empresas barram o Simples", () => {
+    expect(sim({ rec_servicos: 10000 }, { socioImpeditivo: true }).impedimento).toContain("sócio");
+    expect(sim({ rec_servicos: 100000 }, { receitaOutrasEmpresas: 3_700_000 }).impedimento).toContain("outras empresas");
+    expect(sim({ rec_servicos: 100000 }, { receitaOutrasEmpresas: 3_000_000 }).impedimento).toBeNull();
   });
 });
