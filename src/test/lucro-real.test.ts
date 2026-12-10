@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calcularLucroReal, guiasLR, mesVazioLR, posicaoLR, type MesLR } from "@/lib/fiscal/lucro-real";
-import { calcularAno, mesVazio, type TipoReceita } from "@/lib/fiscal/lucro-presumido";
+import { REGRAS_FIXAS, calcularAno, mesVazio, type CampoEntrada, type TipoReceita } from "@/lib/fiscal/lucro-presumido";
 
 const ano = (lucros: number[], extra: Partial<MesLR>[] = []) =>
   Array.from({ length: 12 }, (_, i): MesLR => ({ ...mesVazioLR(), lucro: lucros[i] ?? null, ...extra[i] }));
@@ -74,4 +74,14 @@ describe("Tipos de receita (Lucro Presumido)", () => {
     expect(r.trimestral[0].baseIr).toBe(1000);
     expect(r.totais.receita).toBe(0);
   });
+});
+
+it("a regra exibida nas receitas fixas é a que o cálculo aplica", () => {
+  for (const [campo, regra] of Object.entries(REGRAS_FIXAS)) {
+    const r = calcularAno([{ ...mesVazio(), [campo as CampoEntrada]: 1000 }], 0.03);
+    const t = r.trimestral[0], m = r.mensal[0];
+    expect(regra, campo).toContain(`IRPJ ${t.baseIr / 10}% · CSLL ${t.baseCsll / 10}%`);
+    const com = regra.split(" · sem ")[0];
+    expect([com.includes("PIS"), com.includes("COFINS"), com.includes("ISS")], campo).toEqual([m.pis > 0, m.cofins > 0, m.iss > 0]);
+  }
 });

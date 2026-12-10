@@ -55,6 +55,17 @@ export function regraDoTipo(t: Omit<TipoReceita, "id" | "ativo">) {
   return [`IRPJ ${p(t.presuncao_irpj)} · CSLL ${p(t.presuncao_csll)}`, sim.length && `com ${sim.join(", ")}`, nao.length && `sem ${nao.join(", ")}`].filter(Boolean).join(" · ");
 }
 
+/** Regra das receitas fixas, como aplicada em calcularMes e calcularTrimestre (só para exibir). */
+const fixa = (irpj: number, csll: number, pis: boolean, iss: boolean) =>
+  regraDoTipo({ nome: "", presuncao_irpj: irpj, presuncao_csll: csll, incide_pis: pis, incide_cofins: pis, incide_iss: iss });
+export const REGRAS_FIXAS: Partial<Record<CampoEntrada, string>> = {
+  rec_mercadorias: fixa(0.08, 0.12, true, false),
+  rec_monofasico: fixa(0.08, 0.12, false, false),
+  rec_servicos: fixa(0.32, 0.32, true, true),
+  rec_exterior: fixa(0.32, 0.32, false, false),
+  rec_aplicacoes: fixa(1, 1, false, false),
+};
+
 export interface ResultadoMes {
   totalReceitas: number;
   basePis: number;

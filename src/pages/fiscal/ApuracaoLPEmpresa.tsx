@@ -14,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  CAMPOS_ENTRADA, MESES, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, regraDoTipo,
+  CAMPOS_ENTRADA, MESES, REGRAS_FIXAS, brl, calcularAno, guiasDoAno, importarPlanilha, mesVazio, num, regraDoTipo,
   type Guia, type MesEntrada, type ReceitasTipo, type ResultadoTrimestre, type TipoReceita,
 } from "@/lib/fiscal/lucro-presumido";
 import { carregarTipos, extrasVazios, montarExtras, montarMeses, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
@@ -196,6 +196,7 @@ export default function ApuracaoLPEmpresa() {
             <Input className="h-8 w-14 border-0 px-1 shadow-none focus-visible:ring-0" value={iss} onChange={(e) => { setIss(e.target.value); setAlterado(true); }} />
           </div>
           <input ref={fileRef} type="file" accept=".xlsx,.xls" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importar(f); e.target.value = ""; }} />
+          <Button variant="outline" onClick={() => setTiposAberto(true)}><Plus className="mr-2 h-4 w-4" />Tipos de receita</Button>
           <Button variant="outline" onClick={() => fileRef.current?.click()}><FileUp className="mr-2 h-4 w-4" />Importar Excel</Button>
           <Button onClick={exportarPdf} disabled={status === "salvando"}><FileDown className="mr-2 h-4 w-4" />Relatório PDF</Button>
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -235,7 +236,7 @@ export default function ApuracaoLPEmpresa() {
                   {CAMPOS_ENTRADA.map((c) => (
                     <Fragment key={c.key}>
                       <tr className="border-t">
-                        <td className="sticky left-0 z-10 bg-card px-3 py-1.5">{c.label}</td>
+                        <td className="sticky left-0 z-10 bg-card px-3 py-1.5">{c.label}{REGRAS_FIXAS[c.key] && <span className="block text-xs text-muted-foreground">{REGRAS_FIXAS[c.key]}</span>}</td>
                         {meses.map((m, i) => <td key={i} className="px-1 py-1"><CelulaNumero rotulo={`${c.label}, ${MESES[i]}`} valor={m[c.key]} onChange={(v) => editar(i, c.key, v)} /></td>)}
                       </tr>
                       {c.key === "rec_exterior" && (
@@ -253,7 +254,7 @@ export default function ApuracaoLPEmpresa() {
                           ))}
                           <tr className="border-t">
                             <td className="sticky left-0 z-10 bg-card px-1 py-1" colSpan={1}>
-                              <Button variant="ghost" size="sm" className="text-primary" onClick={() => setTiposAberto(true)}><Plus className="mr-1 h-4 w-4" />Tipo de receita</Button>
+                              <Button variant="ghost" size="sm" className="text-primary" onClick={() => setTiposAberto(true)}><Plus className="mr-1 h-4 w-4" />Adicionar tipo de receita</Button>
                             </td>
                             <td colSpan={12} />
                           </tr>
