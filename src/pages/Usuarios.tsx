@@ -216,6 +216,9 @@ export default function Usuarios() {
     let error: { message: string } | null;
 
     const tryFallback = async (op: "insert" | "update") => {
+      if (error!.message.includes("departamento_id")) {
+        toast({ title: "O departamento não foi salvo", description: "Falta rodar no Supabase o SQL que cria o campo de departamento do funcionário.", variant: "destructive" });
+      }
       // Remove campos que podem não existir ainda na tabela
       const { modulos: _m, papel_rotinas: _p, departamentos: _d, departamento_id: _di, ...base } = payload;
       let fb: any = base;
@@ -348,13 +351,14 @@ export default function Usuarios() {
                   <div className="space-y-2">
                     <Label>Departamento Principal (Opcional)</Label>
                     <Select
-                      value={form.departamento_id}
+                      value={form.departamento_id || "none"}
                       onValueChange={(val) => {
                         const dept = departamentosDisponiveis.find(d => d.id === val);
+                        // Soma os módulos padrão do departamento aos já marcados (não apaga nenhum)
                         setForm(p => ({
                           ...p,
-                          departamento_id: val,
-                          modulos: dept ? expandirModulos((dept.modulos_padrao ?? []) as ModuleId[]) : p.modulos
+                          departamento_id: val === "none" ? "" : val,
+                          modulos: dept ? expandirModulos([...new Set([...p.modulos, ...((dept.modulos_padrao ?? []) as ModuleId[])])]) : p.modulos
                         }));
                       }}
                     >
@@ -368,7 +372,7 @@ export default function Usuarios() {
                         ))}
                       </SelectContent>
                     </Select>
-                    <p className="text-xs text-muted-foreground mt-1">Ao selecionar, os módulos padrão do departamento serão aplicados na aba Acesso.</p>
+                    <p className="text-xs text-muted-foreground mt-1">Ao selecionar, os módulos padrão do departamento são acrescentados na aba Acesso.</p>
                   </div>
 
                   <div className="border-t pt-4 space-y-3">
