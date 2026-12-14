@@ -50,7 +50,7 @@ const avisoEmail = (enviado?: boolean) => enviado
   : "O e-mail não foi enviado. Passe a senha diretamente para a pessoa.";
 
 export default function Usuarios() {
-  const { user } = useAuth();
+  const { user, ownerUserId } = useAuth();
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -72,7 +72,7 @@ export default function Usuarios() {
     const { data: deptData } = await supabase
       .from("departamentos")
       .select("*")
-      .eq("user_id", user.id)
+      .eq("user_id", ownerUserId ?? user.id)
       .eq("ativo", true)
       .order("nome");
     setDepartamentosDisponiveis(deptData || []);
@@ -80,10 +80,10 @@ export default function Usuarios() {
     const { data } = await supabase
       .from("usuarios_perfil")
       .select("*")
-      .eq("escritorio_owner_id", user.id)
+      .eq("escritorio_owner_id", ownerUserId ?? user.id)
       .order("nome");
     setUsuarios(data || []);
-  }, [user]);
+  }, [user, ownerUserId]);
 
   useEffect(() => { loadUsuarios(); }, [loadUsuarios]);
 
@@ -199,7 +199,7 @@ export default function Usuarios() {
     }
 
     const payload = {
-      escritorio_owner_id: user!.id,
+      escritorio_owner_id: ownerUserId ?? user!.id,
       nome:         form.nome.trim(),
       email:        form.email.trim().toLowerCase(),
       cpf:          form.cpf || null,

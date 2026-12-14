@@ -226,6 +226,23 @@ Deno.serve(async (req) => {
   }
 
   try {
+    const corpo = await req.json();
+
+    // ── ESQUECI A SENHA (público): manda o link pelo nosso e-mail ────────────
+    if (corpo.action === "recover") {
+      const email = String(corpo.email ?? "").trim().toLowerCase();
+      if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+        // Conta inexistente dá erro aqui; a resposta é a mesma para não revelar quem tem cadastro
+        const { data } = await admin.auth.admin.generateLink({ type: "recovery", email, options: { redirectTo: `${APP_URL}/auth` } });
+        if (data?.properties?.action_link) {
+          const nome = (data.user?.user_metadata?.nome as string | undefined) || email.split("@")[0];
+          await sendEmail(email, "Redefinir sua senha — Diretriz", emailConvite(nome, email, data.properties.action_link));
+        }
+      }
+      return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) throw new Error("Não autorizado");
 
@@ -237,7 +254,13 @@ Deno.serve(async (req) => {
 
     const adminClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-    const body = await req.json();
+    // Dono do escritório ou administrador da equipe agem em nome do escritório
+    const { data: eu } = await adminClient.from("usuarios_perfil").select("escritorio_owner_id, is_admin")
+      .eq("user_id", caller.id).order("created_at").limit(1).maybeSingle();
+    if (eu && !eu.is_admin) throw new Error("Só administradores gerenciam a equipe");
+    const escritorio: string = eu?.escritorio_owner_id ?? caller.id;
+
+    const body = corpo;
     const { action, perfil_id, email, password, nome, escritorio_nome } = body;
 
     // ── CRIAR membro ──────────────────────────────────────────────────────────
@@ -250,7 +273,7 @@ Deno.serve(async (req) => {
         .from("usuarios_perfil")
         .select("id, email, user_id")
         .eq("id", perfil_id)
-        .eq("escritorio_owner_id", caller.id)
+        .eq("escritorio_owner_id", escritorio)
         .maybeSingle();
       if (!alvo) throw new Error("Membro não pertence ao seu escritório");
       if (alvo.user_id) throw new Error("Este membro já tem acesso");
@@ -285,7 +308,7 @@ Deno.serve(async (req) => {
         .from("usuarios_perfil")
         .update({ user_id: newUserId })
         .eq("id", perfil_id)
-        .eq("escritorio_owner_id", caller.id);
+        .eq("escritorio_owner_id", escritorio);
       if (updateErr) {
         if (criado) await adminClient.auth.admin.deleteUser(newUserId); // não deixa login solto, sem perfil
         throw updateErr;
@@ -321,7 +344,7 @@ Deno.serve(async (req) => {
         .from("usuarios_perfil")
         .select("id, nome, email")
         .eq("user_id", member_auth_id)
-        .eq("escritorio_owner_id", caller.id)
+        .eq("escritorio_owner_id", escritorio)
         .maybeSingle();
 
       if (perfilErr || !perfil) throw new Error("Membro não pertence ao seu escritório");
@@ -350,7 +373,7 @@ Deno.serve(async (req) => {
       const { member_auth_id } = body;
       if (!member_auth_id) throw new Error("Membro não informado");
       const { data: perfil } = await adminClient.from("usuarios_perfil").select("nome, email")
-        .eq("user_id", member_auth_id).eq("escritorio_owner_id", caller.id).maybeSingle();
+        .eq("user_id", member_auth_id).eq("escritorio_owner_id", escritorio).maybeSingle();
       if (!perfil) throw new Error("Membro não pertence ao seu escritório");
       const { data: conta } = await adminClient.auth.admin.getUserById(member_auth_id);
       const email = conta?.user?.email ?? perfil.email;
@@ -368,7 +391,7 @@ Deno.serve(async (req) => {
         .from("usuarios_perfil")
         .select("id")
         .eq("user_id", member_auth_id)
-        .eq("escritorio_owner_id", caller.id)
+        .eq("escritorio_owner_id", escritorio)
         .maybeSingle();
 
       if (!perfilErr && perfil) {

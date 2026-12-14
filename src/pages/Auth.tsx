@@ -60,13 +60,15 @@ export default function Auth() {
 
     try {
       if (isResetting) {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: `${window.location.origin}/auth`,
-        });
-        if (error) throw error;
+        // Envia pelo e-mail da Diretriz; se a função não responder, usa o envio padrão do Supabase
+        const { error: fnErr } = await supabase.functions.invoke("manage-team-member", { body: { action: "recover", email } });
+        if (fnErr) {
+          const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/auth` });
+          if (error) throw error;
+        }
         toast({
           title: "E-mail enviado!",
-          description: "Verifique sua caixa de entrada para redefinir a senha.",
+          description: "Se o e-mail estiver cadastrado, o link chega em instantes. Confira também a caixa de spam.",
         });
         setIsResetting(false);
       } else if (isLogin) {
