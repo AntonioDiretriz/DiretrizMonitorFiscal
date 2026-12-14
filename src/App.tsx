@@ -25,6 +25,8 @@ import Fornecedores from "./pages/Fornecedores";
 import Obrigacoes from "./pages/Obrigacoes";
 import Rotinas from "./pages/Rotinas";
 import CalendarioRotinas from "./pages/CalendarioRotinas";
+import PainelTarefas from "./pages/PainelTarefas";
+import ChecklistModelos from "./pages/ChecklistModelos";
 import DashboardRotinas from "./pages/DashboardRotinas";
 import AutomacaoRotinas from "./pages/AutomacaoRotinas";
 import DiagnosticoFiscal from "./pages/DiagnosticoFiscal";
@@ -104,6 +106,8 @@ const App = () => (
               <Route path="/fornecedores" element={<Fornecedores />} />
               <Route path="/obrigacoes" element={<Obrigacoes />} />
               <Route path="/rotinas" element={<Rotinas />} />
+              <Route path="/rotinas/painel" element={<PainelTarefas />} />
+              <Route path="/rotinas/checklists" element={<ChecklistModelos />} />
               <Route path="/rotinas/calendario" element={<CalendarioRotinas />} />
               <Route path="/rotinas/dashboard" element={<DashboardRotinas />} />
               <Route path="/rotinas/automacao" element={<AutomacaoRotinas />} />

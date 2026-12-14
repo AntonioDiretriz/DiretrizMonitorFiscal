@@ -24,11 +24,14 @@ import {
   useGerarObrigacoes,
   type Rotina, type RotinaStatus, type RotinaRisco,
 } from "@/hooks/useRotinas";
+import { useChecklistModelos } from "@/hooks/useChecklistModelos";
 import { ExportButton } from "@/components/ExportButton";
 import RotinaDetalhe, { STATUS_CONFIG, StatusBadge } from "@/pages/RotinaDetalhe";
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 const NAVY  = "#10143D";
+/** Valor de select/filtro para tarefa avulsa (rotina sem empresa, empresa_id null). */
+const SEM_EMPRESA = "_sem_empresa";
 const RED   = "#ED3237";
 const GREEN = "#22c55e";
 const AMBER = "#f59e0b";
@@ -85,6 +88,8 @@ const DEPT_COLORS: Record<string, string> = {
 function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDialogProps) {
   const { toast } = useToast();
   const createRotina = useCreateRotina();
+  const { data: modelosChecklist = [] } = useChecklistModelos();
+  const [checklistId, setChecklistId] = useState("_none");
 
   const [modo, setModo] = useState<"perfil" | "manual">("perfil");
   const [empresaId, setEmpresaId] = useState("");
@@ -101,7 +106,7 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
   });
 
   function reset() {
-    setEmpresaId(""); setObrigacoes([]); setResponsavelId("");
+    setEmpresaId(""); setObrigacoes([]); setResponsavelId(""); setChecklistId("_none");
     setCompetencia(format(startOfMonth(new Date()), "yyyy-MM"));
     setManual({ titulo: "", tipo: "", data_vencimento: "", data_vencimento_interno: "", responsavel_id: "", observacao: "" });
   }
@@ -175,7 +180,7 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
     }
     try {
       await createRotina.mutateAsync({
-        empresa_id: empresaId || null,
+        empresa_id: (empresaId && empresaId !== SEM_EMPRESA) ? empresaId : null,
         catalogo_id: null,
         titulo: manual.titulo, tipo: manual.tipo,
         competencia: competencia + "-01",
@@ -183,6 +188,7 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
         data_vencimento_interno: manual.data_vencimento_interno || null,
         responsavel_id: (manual.responsavel_id && manual.responsavel_id !== "_none") ? manual.responsavel_id : null,
         revisor_id: null, observacao: manual.observacao || null,
+        checklist_modelo_id: checklistId !== "_none" ? checklistId : null,
       });
       toast({ title: "Rotina criada!" });
       onOpenChange(false); reset();
@@ -210,7 +216,7 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
         {/* Modo tabs */}
         <div className="flex gap-1 p-1 bg-muted rounded-lg w-fit">
           <button
-            onClick={() => setModo("perfil")}
+            onClick={() => { setModo("perfil"); if (empresaId === SEM_EMPRESA) setEmpresaId(""); }}
             className={`px-3 py-1.5 rounded text-sm font-medium transition-all ${modo === "perfil" ? "bg-white shadow text-gray-900" : "text-muted-foreground hover:text-gray-700"}`}
           >
             Por Perfil
@@ -246,7 +252,7 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
                   <SelectTrigger className="h-9"><SelectValue placeholder="Opcional" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="_none">— Nenhum —</SelectItem>
-                    {equipe.filter(u => ["responsavel", "ambos"].includes(u.papel_rotinas ?? "")).map(u => (
+                    {equipe.map(u => (
                       <SelectItem key={u.id} value={u.id}>{u.nome}</SelectItem>
                     ))}
                   </SelectContent>
@@ -357,8 +363,9 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
               <div>
                 <Label>Empresa</Label>
                 <Select value={empresaId} onValueChange={setEmpresaId}>
-                  <SelectTrigger><SelectValue placeholder="Selecionar empresa" /></SelectTrigger>
+                  <SelectTrigger><SelectValue placeholder="Sem empresa (tarefa avulsa)" /></SelectTrigger>
                   <SelectContent>
+                    <SelectItem value={SEM_EMPRESA}>— Sem empresa (tarefa avulsa) —</SelectItem>
                     {empresas.map(e => <SelectItem key={e.id} value={e.id}>{e.razao_social}</SelectItem>)}
                   </SelectContent>
                 </Select>
@@ -388,17 +395,31 @@ function NovaRotinaDialog({ open, onOpenChange, empresas, equipe }: NovaRotinaDi
                 <Input type="date" value={manual.data_vencimento_interno} onChange={e => setManual(p => ({ ...p, data_vencimento_interno: e.target.value }))} />
               </div>
             </div>
-            <div>
-              <Label>Responsável</Label>
-              <Select value={manual.responsavel_id} onValueChange={v => setManual(p => ({ ...p, responsavel_id: v }))}>
-                <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">— Nenhum —</SelectItem>
-                  {equipe.filter(u => ["responsavel", "ambos"].includes(u.papel_rotinas ?? "")).map(u => (
-                    <SelectItem key={u.id} value={u.id}>{u.nome}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label>Responsável</Label>
+                <Select value={manual.responsavel_id} onValueChange={v => setManual(p => ({ ...p, responsavel_id: v }))}>
+                  <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="_none">— Nenhum —</SelectItem>
+                    {equipe.map(u => (
+                      <SelectItem key={u.id} value={u.id}>{u.nome}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Checklist</Label>
+                <Select value={checklistId} onValueChange={setChecklistId}>
+                  <SelectTrigger><SelectValue placeholder="Nenhum" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="_none">— Nenhum —</SelectItem>
+                    {modelosChecklist.filter(m => m.ativo).map(m => (
+                      <SelectItem key={m.id} value={m.id}>{m.nome} ({m.itens.length})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <div>
               <Label>Observação</Label>
@@ -931,7 +952,8 @@ export default function Rotinas() {
     // Mes filter (por competência ou vencimento)
     list = list.filter(r => rotinaMatchesMes(r, mesStart, mesEnd));
 
-    if (selectedEmpresaId !== "_todos") list = list.filter(r => r.empresa_id === selectedEmpresaId);
+    if (selectedEmpresaId === SEM_EMPRESA) list = list.filter(r => !r.empresa_id);
+    else if (selectedEmpresaId !== "_todos") list = list.filter(r => r.empresa_id === selectedEmpresaId);
     if (filterStatus  !== "_todos") list = list.filter(r => r.status === filterStatus);
     if (filterTipo    !== "_todos") list = list.filter(r => r.tipo === filterTipo);
     if (searchTerm) {
@@ -964,7 +986,7 @@ export default function Rotinas() {
     const map: Record<string, { total: number; atrasadas: number; pendentes: number }> = {};
     const hoje = new Date();
     rotinasMes.forEach(r => {
-      const eid = r.empresa_id ?? "_sem_empresa";
+      const eid = r.empresa_id ?? SEM_EMPRESA;
       if (!map[eid]) map[eid] = { total: 0, atrasadas: 0, pendentes: 0 };
       map[eid].total++;
       if (!["concluida", "nao_aplicavel"].includes(r.status)) {
@@ -1089,6 +1111,31 @@ export default function Rotinas() {
                 {rotinasMes.length}
               </span>
             </button>
+
+            {/* Tarefas avulsas (sem empresa) */}
+            {(contByEmpresa[SEM_EMPRESA]?.total ?? 0) > 0 && (() => {
+              const c = contByEmpresa[SEM_EMPRESA];
+              const isActive = selectedEmpresaId === SEM_EMPRESA;
+              return (
+                <button
+                  onClick={() => setSelectedEmpresaId(SEM_EMPRESA)}
+                  className={`flex items-start justify-between px-3 py-2 rounded-lg text-sm text-left transition-colors italic ${
+                    isActive ? "text-white font-semibold" : "hover:bg-muted text-gray-700"
+                  }`}
+                  style={isActive ? { backgroundColor: NAVY } : {}}
+                >
+                  <span className="truncate flex-1 leading-snug">Tarefas avulsas</span>
+                  <div className="flex flex-col items-end ml-1 shrink-0 gap-0.5 not-italic">
+                    <span className={`text-xs font-bold ${isActive ? "text-white/80" : "text-gray-400"}`}>{c.total}</span>
+                    {c.atrasadas > 0 && (
+                      <span className={`text-[10px] font-semibold ${isActive ? "text-red-200" : "text-red-500"}`}>
+                        {c.atrasadas} atr.
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })()}
 
             {/* Per-company rows */}
             {empresas

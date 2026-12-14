@@ -1,6 +1,6 @@
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
-import { Outlet } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,55 @@ function BotaoTema() {
   );
 }
 
+/** Título do cabeçalho por rota. O prefixo mais longo que casar com a URL vence. */
+const TITULOS: [string, string][] = [
+  ["/rotinas/painel", "Rotinas · Painel de Tarefas"],
+  ["/rotinas/checklists", "Rotinas · Checklists"],
+  ["/rotinas/calendario", "Rotinas · Calendário"],
+  ["/rotinas/dashboard", "Rotinas · Dashboard"],
+  ["/rotinas/automacao", "Rotinas · Automação"],
+  ["/rotinas", "Rotinas · Tarefas"],
+  ["/empresas", "Empresas"],
+  ["/certificados", "Certificados Digitais"],
+  ["/prazos", "Prazos Acordados"],
+  ["/alertas", "Alertas"],
+  ["/configuracoes", "Configurações"],
+  ["/usuarios", "Equipe"],
+  ["/caixas-postais", "Caixas Postais"],
+  ["/financeiro", "Financeiro"],
+  ["/finance-insight", "Finance Insight"],
+  ["/contas-pagar", "Contas a Pagar"],
+  ["/plano-contas", "Plano de Contas"],
+  ["/regras-conciliacao", "Regras de Conciliação"],
+  ["/conciliacao-iss", "Conciliação ISS"],
+  ["/conciliacao", "Conciliação Bancária"],
+  ["/fornecedores", "Fornecedores"],
+  ["/obrigacoes", "Obrigações"],
+  ["/configuracao/obrigacoes", "Configuração de Obrigações"],
+  ["/diagnostico-fiscal", "Diagnóstico Fiscal"],
+  ["/relatorios", "Análise Gerencial"],
+  ["/departamentos", "Departamentos"],
+  ["/comissao-esocial", "Análise da Folha"],
+  ["/confronto-xml", "Confronto XML"],
+  ["/fiscal/fronteira", "Fronteira ICMS"],
+  ["/fiscal/apuracao-lp", "Apuração Lucro Presumido"],
+  ["/fiscal/apuracao-lr", "Apuração Lucro Real"],
+  ["/dp/admissoes", "Dpto Pessoal · Admissões"],
+  ["/dp/variaveis", "Dpto Pessoal · Variáveis da Folha"],
+  ["/dp/vr", "Dpto Pessoal · VR"],
+  ["/dp/competencia", "Dpto Pessoal · Competência"],
+];
+
+function tituloDaRota(pathname: string): string {
+  if (pathname === "/") return "Monitoramento de Certidões Negativas";
+  const achado = TITULOS
+    .filter(([prefixo]) => pathname === prefixo || pathname.startsWith(prefixo + "/"))
+    .sort((a, b) => b[0].length - a[0].length)[0];
+  return achado?.[1] ?? "Diretriz";
+}
+
 export function AppLayout() {
+  const { pathname } = useLocation();
   return (
     <SidebarProvider>
       <div className="min-h-screen flex w-full">
@@ -26,7 +74,7 @@ export function AppLayout() {
           <header className="h-14 flex items-center border-b bg-card px-4">
             <SidebarTrigger className="mr-4" />
             <h2 className="text-sm font-medium text-muted-foreground">
-              Monitoramento de Certidões Negativas
+              {tituloDaRota(pathname)}
             </h2>
             <BotaoTema />
           </header>

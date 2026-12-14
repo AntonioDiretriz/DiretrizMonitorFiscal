@@ -48,6 +48,7 @@ export interface Rotina {
   observacao: string | null;
   contas_pagar_id: string | null;
   origem: string;
+  criado_por?: string | null; // migração 20261215_rotinas_visibilidade
   created_at: string;
   updated_at: string;
   // joins
@@ -128,27 +129,18 @@ export interface RotinaComentario {
 // ── Hooks ─────────────────────────────────────────────────────────────────────
 
 export function useRotinas() {
-  const { user, isAdmin, perfilId, papelRotinas } = useAuth();
+  const { user, perfilId, papelRotinas } = useAuth();
   return useQuery({
     queryKey: ["rotinas", user?.id, perfilId, papelRotinas],
     queryFn: async () => {
       if (!user) return [];
-      const db = supabase as any;
-      let q = db
+      // Quem vê o quê fica no banco (RLS, migração 20261215_rotinas_visibilidade):
+      // dono, administrador e gerente veem todas; os demais, as rotinas em que são
+      // responsáveis, revisores ou que criaram.
+      const { data, error } = await (supabase as any)
         .from("rotinas")
         .select(`*, empresas(razao_social), responsavel:responsavel_id(nome, email), revisor:revisor_id(nome, email)`)
         .order("data_vencimento", { ascending: true });
-
-      if (!isAdmin && perfilId) {
-        if (papelRotinas === "gerente") {
-          // Gerente vê todas as rotinas do escritório — sem filtro de responsável
-        } else {
-          // Operacional: apenas as rotinas onde é o responsável
-          q = q.eq("responsavel_id", perfilId);
-        }
-      }
-
-      const { data, error } = await q;
       if (error) throw error;
       return (data ?? []) as Rotina[];
     },
@@ -220,15 +212,29 @@ export function useRotinaTarefas(rotinaId: string | null) {
   });
 }
 
+/** Cria a rotina no escritório do dono (não no login do membro) e devolve o id. */
 export function useCreateRotina() {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, ownerUserId } = useAuth();
   return useMutation({
-    mutationFn: async (payload: RotinaInsert) => {
-      const { error } = await supabase.from("rotinas").insert({ ...payload, user_id: user!.id });
+    mutationFn: async ({ checklist_modelo_id, ...payload }: RotinaInsert & { checklist_modelo_id?: string | null }) => {
+      const { data, error } = await (supabase as any)
+        .from("rotinas")
+        .insert({ ...payload, user_id: ownerUserId ?? user!.id })
+        .select("id")
+        .single();
       if (error) throw error;
+      const id = (data as { id: string }).id;
+      if (checklist_modelo_id) {
+        const { error: e2 } = await (supabase as any).rpc("aplicar_checklist", { p_rotina_id: id, p_modelo_id: checklist_modelo_id });
+        if (e2) throw e2;
+      }
+      return id;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rotinas"] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["rotinas"] });
+      queryClient.invalidateQueries({ queryKey: ["rotinas_tarefas"] });
+    },
   });
 }
 
@@ -328,11 +334,11 @@ export function useCreateComentario() {
 
 export function useGerarObrigacoes() {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, ownerUserId } = useAuth();
   return useMutation({
     mutationFn: async ({ empresa_id, competencia }: { empresa_id: string; competencia: string }) => {
       const { data, error } = await supabase.rpc("gerar_obrigacoes", {
-        p_user_id: user!.id,
+        p_user_id: ownerUserId ?? user!.id,
         p_empresa_id: empresa_id,
         p_competencia: competencia,
       });

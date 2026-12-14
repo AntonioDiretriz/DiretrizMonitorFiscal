@@ -21,6 +21,7 @@ import {
   useCreateTarefa, useUpdateTarefa, useDeleteTarefa,
   type Rotina, type RotinaEtapa, type RotinaStatus,
 } from "@/hooks/useRotinas";
+import { useChecklistModelos, useAplicarChecklist, erroChecklist } from "@/hooks/useChecklistModelos";
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 const NAVY  = "#10143D";
@@ -121,6 +122,10 @@ export default function RotinaDetalhe({ rotina, onClose, onUpdated }: Props) {
   const [motivoDevolucao, setMotivoDevolucao] = useState("");
   const [novaTarefa, setNovaTarefa]   = useState("");
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [modeloEscolhido, setModeloEscolhido] = useState("");
+  // Sem a migração de checklists a consulta falha e a lista fica vazia (o seletor some).
+  const { data: modelosChecklist = [] } = useChecklistModelos();
+  const aplicarChecklist = useAplicarChecklist();
 
   const today = new Date();
   const venc  = new Date(rotina.data_vencimento + "T12:00:00");
@@ -194,6 +199,17 @@ export default function RotinaDetalhe({ rotina, onClose, onUpdated }: Props) {
       id: t.id, rotina_id: t.rotina_id, status: novoStatus,
       data_conclusao: novoStatus === "concluida" ? new Date().toISOString() : null,
     });
+  };
+
+  const aplicarModelo = async () => {
+    if (!modeloEscolhido) return;
+    try {
+      const n = await aplicarChecklist.mutateAsync({ rotina_id: rotina.id, modelo_id: modeloEscolhido });
+      toast({ title: n > 0 ? `${n} item(ns) incluído(s) no checklist` : "A tarefa já tinha todos os itens deste modelo" });
+      setModeloEscolhido("");
+    } catch (err: any) {
+      toast({ title: "Erro ao aplicar checklist", description: erroChecklist(err), variant: "destructive" });
+    }
   };
 
   const adicionarTarefa = async () => {
@@ -391,6 +407,23 @@ export default function RotinaDetalhe({ rotina, onClose, onUpdated }: Props) {
                   />
                   <Button size="sm" onClick={adicionarTarefa} disabled={!novaTarefa.trim()}>
                     <Plus className="h-4 w-4" />
+                  </Button>
+                </div>
+              )}
+
+              {/* Aplicar modelo de checklist */}
+              {rotina.status !== "concluida" && rotina.status !== "cancelada" && modelosChecklist.length > 0 && (
+                <div className="flex gap-2">
+                  <Select value={modeloEscolhido} onValueChange={setModeloEscolhido}>
+                    <SelectTrigger className="h-8 text-sm flex-1"><SelectValue placeholder="Aplicar modelo de checklist..." /></SelectTrigger>
+                    <SelectContent>
+                      {modelosChecklist.filter(m => m.ativo).map(m => (
+                        <SelectItem key={m.id} value={m.id}>{m.nome} ({m.itens.length} itens)</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button size="sm" variant="outline" disabled={!modeloEscolhido || aplicarChecklist.isPending} onClick={aplicarModelo}>
+                    <ListChecks className="h-4 w-4 mr-1" />Aplicar
                   </Button>
                 </div>
               )}

@@ -77,7 +77,9 @@ export function AppSidebar() {
   ].filter(item => temModulo(item.moduleId));
 
   const rotinasItems = [
+    { title: "Painel",     url: "/rotinas/painel",      icon: ListChecks, moduleId: "rotinas:tarefas" },
     { title: "Tarefas",    url: "/rotinas",             icon: ClipboardList, moduleId: "rotinas:tarefas" },
+    { title: "Checklists", url: "/rotinas/checklists",  icon: FileCheck, moduleId: "rotinas:tarefas" },
     { title: "Calendário", url: "/rotinas/calendario",  icon: CalendarDays, moduleId: "rotinas:calendario" },
     { title: "Dashboard",  url: "/rotinas/dashboard",   icon: BarChart2, moduleId: "rotinas:dashboard" },
     { title: "Automação",  url: "/rotinas/automacao",   icon: Bot, moduleId: "rotinas:automacao" },
@@ -120,7 +122,7 @@ export function AppSidebar() {
         <SidebarGroup>
           <SidebarGroupLabel className="px-4 py-6">
             {!collapsed ? (
-              <img src="/logo-nova.png" alt="Diretriz Logo" className="h-9 w-auto object-contain" />
+              <img src="/logo-white.svg" alt="Diretriz Contabilidade e Consultoria" className="h-10 w-auto max-w-full object-contain" />
             ) : (
               <img src="/logo-nova.png" alt="Diretriz" className="h-8 w-8 object-contain rounded" />
             )}
