@@ -322,11 +322,11 @@ Deno.serve(async (req) => {
       }
 
       // Senha definida pelo gestor: envia as credenciais
-      const escritorio   = escritorio_nome || "Diretriz Contabilidade";
+      const nomeEscritorio = escritorio_nome || "Diretriz Contabilidade";
       const emailEnviado = await sendEmail(
         email,
-        `Bem-vindo ao Monitor Fiscal — ${escritorio}`,
-        emailBoasVindas(nomeExibicao, email, password, escritorio)
+        `Bem-vindo ao Monitor Fiscal — ${nomeEscritorio}`,
+        emailBoasVindas(nomeExibicao, email, password, nomeEscritorio)
       );
 
       return new Response(
