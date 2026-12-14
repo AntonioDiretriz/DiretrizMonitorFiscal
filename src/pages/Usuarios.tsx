@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Plus, Users, Trash2, Pencil, KeyRound, Eye, EyeOff, ShieldCheck } from "lucide-react";
+import { Plus, Users, Trash2, Pencil, KeyRound, Eye, EyeOff, ShieldCheck, Mail, Copy } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import type { Tables } from "@/integrations/supabase/types";
 import { MODULES, ALL_MODULE_IDS, type ModuleId, alternarModulo, alternarSubmodulo, expandirModulos } from "@/lib/modules";
@@ -38,9 +38,9 @@ const EMPTY_FORM = {
 };
 
 /** Chama a função que cria o login ou troca a senha, devolvendo o motivo real do erro. */
-async function gerenciarMembro(body: Record<string, unknown>): Promise<{ erro?: string; emailEnviado?: boolean }> {
+async function gerenciarMembro(body: Record<string, unknown>): Promise<{ erro?: string; emailEnviado?: boolean; link?: string }> {
   const { data, error } = await supabase.functions.invoke("manage-team-member", { body });
-  if (!error) return { erro: data?.error, emailEnviado: data?.email_enviado };
+  if (!error) return { erro: data?.error, emailEnviado: data?.email_enviado, link: data?.link };
   let erro = error.message;
   try { erro = (await (error as { context?: Response }).context?.json())?.error ?? erro; } catch { /* resposta sem corpo */ }
   return { erro };
@@ -125,6 +125,27 @@ export default function Usuarios() {
     setDialogOpen(true);
   };
 
+  /** Convite enviado; se o e-mail falhar, mostra o link para o gestor copiar e repassar. */
+  const avisarConvite = (email: string, r: { emailEnviado?: boolean; link?: string }) => {
+    if (r.emailEnviado) { toast({ title: "Convite enviado!", description: `${email} recebeu o link para criar a senha.` }); return; }
+    toast({
+      title: "O e-mail não foi enviado",
+      description: "Copie o link e mande direto para a pessoa. Ele vale por pouco tempo.",
+      action: r.link ? <Button size="sm" variant="outline" onClick={() => navigator.clipboard.writeText(r.link!)}><Copy className="mr-1 h-3 w-3" />Copiar link</Button> : undefined,
+      duration: 60000,
+    });
+  };
+
+  const enviarLink = async (u: UsuarioPerfil) => {
+    if (!window.confirm(`Enviar para ${u.email} o link para criar a senha? A senha atual continua valendo até ser trocada.`)) return;
+    const r = await gerenciarMembro(u.user_id
+      ? { action: "send_link", member_auth_id: u.user_id }
+      : { action: "create", perfil_id: u.id, email: u.email, nome: u.nome });
+    if (r.erro) { toast({ title: "Não foi possível enviar", description: r.erro, variant: "destructive" }); return; }
+    avisarConvite(u.email, r);
+    if (!u.user_id) loadUsuarios();
+  };
+
   const handleDelete = async (id: string, authUserId?: string | null) => {
     if (authUserId) {
       await supabase.functions.invoke("manage-team-member", {
@@ -164,11 +185,6 @@ export default function Usuarios() {
     if (cpfDigits && usuarios.some(u => u.cpf?.replace(/\D/g, "") === cpfDigits && u.id !== editingId)) {
       setActiveTab("dados");
       toast({ title: "CPF duplicado", variant: "destructive" });
-      return;
-    }
-    if (!editingId && !form.senha) {
-      setActiveTab("dados");
-      toast({ title: "Senha obrigatória", variant: "destructive" });
       return;
     }
     if (form.senha && form.senha.length < 6) {
@@ -239,14 +255,15 @@ export default function Usuarios() {
       if (error?.message && needsFallback(error.message)) await tryFallback("insert");
       if (error) { toast({ title: "Erro ao salvar", description: error.message, variant: "destructive" }); return; }
 
-      const r = await gerenciarMembro({ action: "create", perfil_id: created?.id, email: payload.email, password: form.senha, nome: payload.nome });
+      const r = await gerenciarMembro({ action: "create", perfil_id: created?.id, email: payload.email, password: form.senha || undefined, nome: payload.nome });
       if (r.erro) {
         // Sem login o cadastro não serve para nada e vira duplicidade: desfaz
         if (created?.id) await supabase.from("usuarios_perfil").delete().eq("id", created.id).is("user_id", null);
         toast({ title: "Membro não cadastrado", description: r.erro, variant: "destructive" });
         return;
       }
-      else toast({ title: "Membro adicionado!", description: avisoEmail(r.emailEnviado) });
+      else if (form.senha) toast({ title: "Membro adicionado!", description: avisoEmail(r.emailEnviado) });
+      else avisarConvite(payload.email, r);
     }
 
     setDialogOpen(false);
@@ -357,18 +374,17 @@ export default function Usuarios() {
                   <div className="border-t pt-4 space-y-3">
                     <div className="flex items-center gap-2">
                       <KeyRound className="h-4 w-4 text-primary" />
-                      <h4 className="font-semibold text-sm">{editingId ? "Alterar Senha (opcional)" : "Senha de Acesso *"}</h4>
+                      <h4 className="font-semibold text-sm">{editingId ? "Alterar Senha (opcional)" : "Senha de Acesso (opcional)"}</h4>
                     </div>
-                    {editingId && <p className="text-xs text-muted-foreground">Deixe em branco para manter a senha atual.</p>}
+                    <p className="text-xs text-muted-foreground">{editingId ? "Deixe em branco para manter a senha atual." : "Deixe em branco: a pessoa recebe um e-mail com o link para criar a própria senha."}</p>
                     <div className="space-y-2">
-                      <Label>{editingId ? "Nova Senha" : "Senha *"}</Label>
+                      <Label>{editingId ? "Nova Senha" : "Senha"}</Label>
                       <div className="relative">
                         <Input
                           type={showSenha ? "text" : "password"}
                           value={form.senha}
                           onChange={e => setForm(p => ({ ...p, senha: e.target.value }))}
                           placeholder="Mínimo 6 caracteres"
-                          required={!editingId}
                           className="pr-10"
                         />
                         <button type="button" tabIndex={-1}
@@ -665,7 +681,7 @@ export default function Usuarios() {
                   <TableCell>
                     <div className="font-medium">{u.nome}</div>
                     <div className="text-sm text-muted-foreground">{u.email}</div>
-                    {!u.user_id && <Badge variant="outline" className="mt-1 border-destructive/40 text-destructive text-[10px]">Sem login: edite e defina uma senha</Badge>}
+                    {!u.user_id && <Badge variant="outline" className="mt-1 border-destructive/40 text-destructive text-[10px]">Sem login: clique no envelope para mandar o convite</Badge>}
                     {u.cpf && <div className="text-xs text-muted-foreground opacity-70">CPF: {u.cpf}</div>}
                   </TableCell>
                   <TableCell>
@@ -708,6 +724,9 @@ export default function Usuarios() {
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1 justify-end">
+                      <Button variant="ghost" size="icon" title="Enviar link para criar senha" aria-label={`Enviar link para ${u.nome} criar a senha`} onClick={() => enviarLink(u)}>
+                        <Mail className="h-4 w-4 text-muted-foreground hover:text-primary" />
+                      </Button>
                       <Button variant="ghost" size="icon" onClick={() => handleEdit(u)}>
                         <Pencil className="h-4 w-4 text-muted-foreground hover:text-primary" />
                       </Button>

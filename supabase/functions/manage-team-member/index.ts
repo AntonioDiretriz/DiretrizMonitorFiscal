@@ -149,6 +149,37 @@ function emailBoasVindas(nome: string, email: string, senha: string, escritorioN
 </html>`;
 }
 
+function emailConvite(nome: string, email: string, link: string): string {
+  return `<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="UTF-8"/><title>Crie sua senha</title></head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f9;padding:32px 0;"><tr><td align="center">
+    <table width="520" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;">
+      <tr><td style="background:#10143D;padding:24px 32px;"><span style="color:#fff;font-size:20px;font-weight:700;">Diretriz</span><span style="color:#9ca3af;font-size:10px;letter-spacing:2px;margin-left:8px;">MONITOR FISCAL</span></td></tr>
+      <tr><td style="background:#ED3237;height:4px;"></td></tr>
+      <tr><td style="padding:32px;">
+        <p style="margin:0 0 8px;font-size:20px;font-weight:700;color:#10143D;">Olá, ${nome}!</p>
+        <p style="margin:0 0 20px;font-size:14px;color:#4b5563;">Seu acesso à plataforma da Diretriz está pronto. Clique no botão para criar a sua senha. Depois, é só entrar com o e-mail <b>${email}</b> e a senha que você criou.</p>
+        <table cellpadding="0" cellspacing="0" style="margin-bottom:20px;"><tr><td style="background:#ED3237;border-radius:8px;">
+          <a href="${link}" target="_blank" style="display:inline-block;padding:14px 30px;color:#fff;text-decoration:none;font-size:15px;font-weight:600;">Criar minha senha</a>
+        </td></tr></table>
+        <p style="margin:0;font-size:12px;color:#6b7280;">O link vale por pouco tempo e só pode ser usado uma vez. Se ele não funcionar, entre em ${APP_URL}/auth e clique em "Esqueci a senha".</p>
+      </td></tr>
+      <tr><td style="background:#f8fafc;border-top:1px solid #e5e7eb;padding:14px 32px;text-align:center;"><p style="margin:0;font-size:11px;color:#9ca3af;">© ${new Date().getFullYear()} Diretriz Contabilidade</p></td></tr>
+    </table>
+  </td></tr></table>
+</body></html>`;
+}
+
+/** Gera o link de "criar senha" e manda o convite. Devolve o link só se o e-mail falhar, para o gestor repassar. */
+async function enviarConvite(admin: ReturnType<typeof createClient>, email: string, nome: string) {
+  const { data, error } = await admin.auth.admin.generateLink({ type: "recovery", email, options: { redirectTo: `${APP_URL}/auth` } });
+  if (error) throw error;
+  const link = data.properties.action_link;
+  const enviado = await sendEmail(email, "Crie sua senha de acesso — Diretriz", emailConvite(nome, email, link));
+  return { email_enviado: enviado, link: enviado ? undefined : link };
+}
+
 function emailAtualizacaoSenha(nome: string, email: string, novaSenha: string): string {
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -211,7 +242,7 @@ Deno.serve(async (req) => {
 
     // ── CRIAR membro ──────────────────────────────────────────────────────────
     if (action === "create") {
-      if (!email || !password) throw new Error("E-mail e senha são obrigatórios");
+      if (!email) throw new Error("E-mail obrigatório");
       if (!perfil_id) throw new Error("Perfil do membro não informado");
 
       // O perfil precisa ser do escritório de quem chama, ter este e-mail e ainda não ter login
@@ -225,18 +256,30 @@ Deno.serve(async (req) => {
       if (alvo.user_id) throw new Error("Este membro já tem acesso");
       if (alvo.email.toLowerCase() !== String(email).toLowerCase()) throw new Error("O e-mail é diferente do cadastro do membro");
 
+      // Sem senha: cria com uma senha aleatória e manda o link para a pessoa criar a dela
+      const senha = password || crypto.randomUUID() + crypto.randomUUID();
+      let newUserId: string;
+      let criado = true;
       const { data: authData, error: authErr } = await adminClient.auth.admin.createUser({
-        email,
-        password,
-        email_confirm: true,
-        user_metadata: { nome },
+        email, password: senha, email_confirm: true, user_metadata: { nome },
       });
       if (authErr) {
-        if (/already|registered|exists/i.test(authErr.message)) throw new Error("Já existe uma conta com este e-mail. É preciso vincular ou remover a conta antiga no Supabase.");
-        throw authErr;
+        if (!/already|registered|exists/i.test(authErr.message)) throw authErr;
+        // Já existe conta com este e-mail: aproveita se ela não for de outro membro nem dono de escritório
+        const { data: l, error: lErr } = await adminClient.auth.admin.generateLink({ type: "recovery", email });
+        if (lErr || !l.user) throw new Error("Já existe uma conta com este e-mail e não foi possível usá-la.");
+        const { data: uso } = await adminClient.from("usuarios_perfil").select("id")
+          .or(`user_id.eq.${l.user.id},escritorio_owner_id.eq.${l.user.id}`).limit(1);
+        if (uso?.length) throw new Error("Este e-mail já é usado por outro membro ou escritório.");
+        newUserId = l.user.id;
+        criado = false;
+        if (password) {
+          const { error: pwErr } = await adminClient.auth.admin.updateUserById(newUserId, { password, email_confirm: true });
+          if (pwErr) throw pwErr;
+        }
+      } else {
+        newUserId = authData.user.id;
       }
-
-      const newUserId = authData.user.id;
 
       const { error: updateErr } = await adminClient
         .from("usuarios_perfil")
@@ -244,12 +287,18 @@ Deno.serve(async (req) => {
         .eq("id", perfil_id)
         .eq("escritorio_owner_id", caller.id);
       if (updateErr) {
-        await adminClient.auth.admin.deleteUser(newUserId); // não deixa login solto, sem perfil
+        if (criado) await adminClient.auth.admin.deleteUser(newUserId); // não deixa login solto, sem perfil
         throw updateErr;
       }
 
-      // Envia e-mail de boas-vindas com as credenciais
       const nomeExibicao = nome || email.split("@")[0];
+      if (!password) {
+        const convite = await enviarConvite(adminClient, email, nomeExibicao);
+        return new Response(JSON.stringify({ ok: true, user_id: newUserId, convite: true, ...convite }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+
+      // Senha definida pelo gestor: envia as credenciais
       const escritorio   = escritorio_nome || "Diretriz Contabilidade";
       const emailEnviado = await sendEmail(
         email,
@@ -294,6 +343,20 @@ Deno.serve(async (req) => {
         JSON.stringify({ ok: true, email_enviado: emailEnviado }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
+    }
+
+    // ── REENVIAR link de criar senha ─────────────────────────────────────────
+    if (action === "send_link") {
+      const { member_auth_id } = body;
+      if (!member_auth_id) throw new Error("Membro não informado");
+      const { data: perfil } = await adminClient.from("usuarios_perfil").select("nome, email")
+        .eq("user_id", member_auth_id).eq("escritorio_owner_id", caller.id).maybeSingle();
+      if (!perfil) throw new Error("Membro não pertence ao seu escritório");
+      const { data: conta } = await adminClient.auth.admin.getUserById(member_auth_id);
+      const email = conta?.user?.email ?? perfil.email;
+      const convite = await enviarConvite(adminClient, email, perfil.nome);
+      return new Response(JSON.stringify({ ok: true, convite: true, ...convite }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
     // ── EXCLUIR membro ────────────────────────────────────────────────────────

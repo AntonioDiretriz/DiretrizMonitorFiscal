@@ -113,8 +113,8 @@ export default function Auth() {
               <div className="flex justify-center mb-4 lg:hidden">
                 <img src="/logo-nova.png" alt="Diretriz Monitor Fiscal" className="h-14 w-auto object-contain" />
               </div>
-              <CardTitle className="text-2xl font-semibold">Criar nova senha</CardTitle>
-              <CardDescription>Digite sua nova senha de acesso ao sistema</CardDescription>
+              <CardTitle className="text-2xl font-semibold">Criar sua senha</CardTitle>
+              <CardDescription>Escolha a senha que você vai usar para entrar no sistema</CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleNewPassword} className="space-y-4">
