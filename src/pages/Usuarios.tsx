@@ -147,8 +147,18 @@ export default function Usuarios() {
     }
     if (usuarios.some(u => u.email.toLowerCase() === form.email.toLowerCase() && u.id !== editingId)) {
       setActiveTab("dados");
-      toast({ title: "E-mail duplicado", variant: "destructive" });
+      toast({ title: "E-mail duplicado", description: "Esta pessoa já está na equipe. Edite o cadastro dela pelo lápis.", variant: "destructive" });
       return;
+    }
+    if (!editingId) {
+      // A lista da tela pode estar desatualizada: confere no banco antes de criar
+      const { data: existe } = await supabase.from("usuarios_perfil").select("id").ilike("email", form.email.trim()).limit(1);
+      if (existe?.length) {
+        setActiveTab("dados");
+        toast({ title: "E-mail duplicado", description: "Esta pessoa já está na equipe. Edite o cadastro dela pelo lápis.", variant: "destructive" });
+        loadUsuarios();
+        return;
+      }
     }
     const cpfDigits = form.cpf.replace(/\D/g, "");
     if (cpfDigits && usuarios.some(u => u.cpf?.replace(/\D/g, "") === cpfDigits && u.id !== editingId)) {
@@ -230,7 +240,12 @@ export default function Usuarios() {
       if (error) { toast({ title: "Erro ao salvar", description: error.message, variant: "destructive" }); return; }
 
       const r = await gerenciarMembro({ action: "create", perfil_id: created?.id, email: payload.email, password: form.senha, nome: payload.nome });
-      if (r.erro) toast({ title: "Perfil criado, mas sem acesso ao sistema", description: r.erro, variant: "destructive" });
+      if (r.erro) {
+        // Sem login o cadastro não serve para nada e vira duplicidade: desfaz
+        if (created?.id) await supabase.from("usuarios_perfil").delete().eq("id", created.id).is("user_id", null);
+        toast({ title: "Membro não cadastrado", description: r.erro, variant: "destructive" });
+        return;
+      }
       else toast({ title: "Membro adicionado!", description: avisoEmail(r.emailEnviado) });
     }
 
