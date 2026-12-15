@@ -2,7 +2,7 @@
 // Chamada pela equipe ao gerar o Excel da competência: manda a planilha
 // anexada para o e-mail do responsável cadastrado (empresa + setor + módulo).
 // Roda com o login de quem chamou: só envia competências que essa pessoa vê.
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
 const LOGO_URL = "https://awdfeqxagqplpotjwant.supabase.co/storage/v1/object/public/obrigacoes-docs/logomarca2.jpg";
