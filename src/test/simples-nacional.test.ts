@@ -22,6 +22,24 @@ describe("Simples Nacional", () => {
     expect(sim({ rec_monofasico: 10000 }).meses[0].das).toBeCloseTo(10000 * 0.04 * (1 - 0.155), 4);
     expect(sim({ rec_exterior: 10000 }, { anexos: { rec_exterior: "III" } }).meses[0].das).toBeCloseTo(10000 * 0.06 * (1 - 0.491), 4);
   });
+  it("mercadoria com ICMS-ST e/ou PIS/COFINS monofásico tira as parcelas do DAS (Anexo I, 1ª faixa)", () => {
+    const das = (pr: Partial<Premissas>) => sim({ rec_mercadorias: 10000 }, pr).meses[0].das;
+    expect(das({})).toBeCloseTo(10000 * 0.04, 4);
+    expect(das({ st: { rec_mercadorias: true } })).toBeCloseTo(10000 * 0.04 * (1 - 0.34), 4);
+    expect(das({ monofasico: { rec_mercadorias: true } })).toBeCloseTo(10000 * 0.04 * (1 - 0.155), 4);
+    expect(das({ st: { rec_mercadorias: true }, monofasico: { rec_mercadorias: true } })).toBeCloseTo(10000 * 0.04 * (1 - 0.495), 4);
+    // O campo monofásico pode ser desmarcado
+    expect(sim({ rec_monofasico: 10000 }, { monofasico: { rec_monofasico: false } }).meses[0].das).toBeCloseTo(10000 * 0.04, 4);
+  });
+  it("ICMS-ST sai do ICMS do Presumido; serviço não vira mercadoria", () => {
+    const st = sim({ rec_mercadorias: 100000 }, { icmsPct: 5, st: { rec_mercadorias: true } });
+    expect(st.presumido.icms).toBe(0);
+    expect(st.receitaComIcms).toBe(0);
+    expect(sim({ rec_mercadorias: 100000 }, { icmsPct: 5 }).receitaComIcms).toBe(1200000);
+    // Serviço no Anexo III ignora as marcações de mercadoria
+    const serv = (pr: Partial<Premissas>) => sim({ rec_servicos: 10000 }, { anexos: { rec_servicos: "III" }, ...pr }).meses[0].das;
+    expect(serv({ st: { rec_servicos: true }, monofasico: { rec_servicos: true } })).toBeCloseTo(serv({}), 6);
+  });
   it("empresa nova: receita do 1º mês × 12", () => {
     const s = sim({ rec_mercadorias: 20000 }, {}, null);
     expect(s.origemRbt12).toBe("inicio");

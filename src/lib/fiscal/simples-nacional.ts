@@ -57,9 +57,25 @@ export type Premissas = {
   icmsPct: number;
   /** Receita dos 12 meses anteriores ao ano, se não houver lançamentos no sistema. Nulo = empresa nova */
   rbt12Anterior: number | null;
+  /** Receita de mercadoria com ICMS por substituição tributária: o ICMS sai do DAS e do Presumido */
+  st?: Record<string, boolean>;
+  /** Receita de mercadoria com PIS/COFINS monofásico: PIS e COFINS saem do DAS */
+  monofasico?: Record<string, boolean>;
 };
 export const anexoPadrao = (receita: string): AnexoEscolhido => (receita === "rec_mercadorias" || receita === "rec_monofasico" ? "I" : "fatorR");
-export const PREMISSAS_PADRAO: Premissas = { anexos: {}, folhaMensal: 0, proLabore: 0, socios: 1, receitaOutrasEmpresas: 0, socioImpeditivo: false, encargosPct: 27.8, icmsPct: 0, rbt12Anterior: null };
+export const PREMISSAS_PADRAO: Premissas = { anexos: {}, folhaMensal: 0, proLabore: 0, socios: 1, receitaOutrasEmpresas: 0, socioImpeditivo: false, encargosPct: 27.8, icmsPct: 0, rbt12Anterior: null, st: {}, monofasico: {} };
+
+const MERCADORIAS = ["rec_mercadorias", "rec_monofasico"];
+export const anexoDe = (pr: Premissas, receita: string): AnexoEscolhido => pr.anexos[receita] ?? anexoPadrao(receita);
+/** Venda de mercadoria: os campos de mercadorias ou qualquer receita no Anexo I (comércio) ou II (indústria). */
+export const ehMercadoria = (pr: Premissas, receita: string) => MERCADORIAS.includes(receita) || ["I", "II"].includes(anexoDe(pr, receita));
+export const temST = (pr: Premissas, receita: string) => ehMercadoria(pr, receita) && !!pr.st?.[receita];
+/**
+ * Monofásico em receita de mercadoria. Sem escolha salva, vale a regra da apuração:
+ * receita sem PIS/COFINS (como "Receita de Mercadorias Monofásico") já nasce marcada.
+ */
+export const temMonofasico = (pr: Premissas, receita: string, semPisCofins = receita === "rec_monofasico") =>
+  ehMercadoria(pr, receita) && (pr.monofasico?.[receita] ?? semPisCofins);
 
 // Pró-labore em 2026: Portaria MPS/MF 13/2026 (teto do INSS) e Lei 15.270/2025 (IR na fonte)
 const TETO_INSS = 8475.55;
@@ -78,7 +94,6 @@ export function descontosProLabore(valor: number) {
 
 export type DadosAno = { meses: MesEntrada[]; extras: ReceitasTipo[] };
 type Dividido = { interno: number; externo: number };
-const MERCADORIAS = ["rec_mercadorias", "rec_monofasico"];
 
 /** Receita tributável no Simples: aplicação financeira e receitas integrais ficam de fora das duas contas. */
 const tributaveis = (itens: ItemReceita[]) => itens.filter((i) => !(i.regra.irpj >= 1 && i.regra.csll >= 1));
@@ -99,6 +114,10 @@ export type Simulacao = {
   impedimento: string | null;
   origemRbt12: "lancamentos" | "informada" | "inicio";
   mesesComReceita: number;
+  /** Venda de mercadoria no mercado interno sem ICMS-ST (base do ICMS próprio) */
+  receitaComIcms: number;
+  /** Receita cuja regra na apuração não tem PIS/COFINS (padrão da chave "monofásico") */
+  semPisCofins: Record<string, boolean>;
 };
 
 type Entrada = {
@@ -129,6 +148,7 @@ export function simular(a: Entrada): Simulacao {
 
   const comReceita = doAno.filter((x) => x.interno || x.externo).length;
   let cppIV = 0;
+  const semPisCofins: Record<string, boolean> = {};
   const meses = itens.flatMap((lista, mes): MesSimulado[] => {
     const receita = doAno[mes].interno + doAno[mes].externo;
     if (!receita) return [];
@@ -138,21 +158,25 @@ export function simular(a: Entrada): Simulacao {
     const fatorR = total ? (folhaTotal * 12) / total : 0;
     let das = 0, foraDoDas = 0, receitaIV = 0;
     for (const i of lista) {
-      const esc = pr.anexos[i.receita] ?? anexoPadrao(i.receita);
+      const esc = anexoDe(pr, i.receita);
       const anx: Anexo = esc === "fatorR" ? (fatorR >= 0.28 ? "III" : "V") : esc;
-      const exporta = i.receita === "rec_exterior", mercadoria = MERCADORIAS.includes(i.receita);
+      const exporta = i.receita === "rec_exterior", mercadoria = ehMercadoria(pr, i.receita);
+      const st = temST(pr, i.receita);
       const base = exporta ? rbtExt : rbtInt;
       const { aliquota, partilha } = aliquotaEfetiva(anx, base);
-      // Parcelas que saem do DAS: exportação, monofásico e receitas sem ISS
+      // Parcelas que saem do DAS (LC 123, art. 18, §4º-A): exportação, monofásico, ICMS-ST e receitas sem ISS
       let fora = 0;
       if (exporta) fora = partilha.pis + partilha.cofins + (partilha.iss ?? 0) + (partilha.icms ?? 0) + (partilha.ipi ?? 0);
       else {
-        if (i.receita === "rec_monofasico" || (!i.regra.pis && !i.regra.cofins)) fora += partilha.pis + partilha.cofins;
+        const semPis = !i.regra.pis && !i.regra.cofins;
+        semPisCofins[i.receita] ??= semPis;
+        if (mercadoria ? temMonofasico(pr, i.receita, semPis) : semPis) fora += partilha.pis + partilha.cofins;
+        if (st) fora += partilha.icms ?? 0;
         if (!mercadoria && !i.regra.iss) fora += partilha.iss ?? 0;
       }
       das += i.valor * aliquota * (1 - fora / 100);
-      // Acima do sublimite, ISS e ICMS são pagos por fora
-      if (!exporta && base > SUBLIMITE) foraDoDas += i.valor * (mercadoria ? pr.icmsPct / 100 : i.regra.iss);
+      // Acima do sublimite, ISS e ICMS são pagos por fora (o ICMS-ST já foi recolhido antes)
+      if (!exporta && base > SUBLIMITE) foraDoDas += i.valor * (mercadoria ? (st ? 0 : pr.icmsPct / 100) : i.regra.iss);
       if (anx === "IV") receitaIV += i.valor;
     }
     // Anexo IV não inclui a contribuição patronal (sem terceiros, que o Simples dispensa)
@@ -164,7 +188,9 @@ export function simular(a: Entrada): Simulacao {
   const bruto = a.atual.meses.map((m) => ({ ...m, rec_aplicacoes: 0, ret_ir: 0, ret_csll: 0, pis_deduzir: 0, cofins_deduzir: 0, iss_deduzir: 0 }));
   const tiposBase = a.tipos.filter((t) => !(t.presuncao_irpj >= 1 && t.presuncao_csll >= 1));
   const lp = calcularAno(bruto, a.iss, tiposBase, a.atual.extras, a.cfg);
-  const icmsMes = (m: number) => itens[m].reduce((s, i) => s + (MERCADORIAS.includes(i.receita) ? i.valor : 0), 0) * pr.icmsPct / 100;
+  // ICMS próprio no Presumido: só mercadoria sem ST
+  const comIcms = (m: number) => itens[m].reduce((s, i) => s + (ehMercadoria(pr, i.receita) && !temST(pr, i.receita) && i.receita !== "rec_exterior" ? i.valor : 0), 0);
+  const icmsMes = (m: number) => comIcms(m) * pr.icmsPct / 100;
   const encargoMes = (m: number) => (doAno[m].interno || doAno[m].externo ? pr.folhaMensal * pr.encargosPct / 100 + pr.proLabore * INSS_PATRONAL_SOCIO : 0);
   const soma = (f: (m: number) => number, de = 0, ate = 12) => { let s = 0; for (let m = de; m < ate; m++) s += f(m); return s; };
   const das = meses.reduce((s, m) => s + m.das, 0), issIcmsFora = meses.reduce((s, m) => s + m.foraDoDas, 0);
@@ -198,6 +224,7 @@ export function simular(a: Entrada): Simulacao {
   return {
     meses, trimestres, receita: meses.reduce((s, m) => s + m.receita, 0),
     simples: { das, issIcmsFora, cpp: cppIV, total: das + issIcmsFora + cppIV + socio.total }, presumido, socio, folhaParaAnexoIII, impedimento, origemRbt12, mesesComReceita: comReceita,
+    receitaComIcms: soma(comIcms), semPisCofins,
   };
 }
 

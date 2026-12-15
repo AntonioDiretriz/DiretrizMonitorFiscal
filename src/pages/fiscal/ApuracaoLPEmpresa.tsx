@@ -304,6 +304,15 @@ export default function ApuracaoLPEmpresa() {
                           </tr>
                         </>
                       )}
+                      {c.key === "rec_aplicacoes" && (
+                        <tr className="border-t-2 border-[#10143D]/30 bg-muted/60 font-semibold">
+                          <td className="sticky left-0 z-10 bg-muted px-3 py-2">
+                            Total da receita
+                            <span className="block text-xs font-normal text-muted-foreground">Ano: {brl(r.totais.receita)}</span>
+                          </td>
+                          {r.mensal.map((x, i) => <td key={i} className="px-3 py-2 text-right tabular-nums">{num(x.totalReceitas)}</td>)}
+                        </tr>
+                      )}
                     </Fragment>
                   ))}
                 </tbody>

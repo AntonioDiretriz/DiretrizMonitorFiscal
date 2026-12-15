@@ -12,7 +12,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import { montarExtras, montarMeses, type LinhaReceitaTipo } from "@/lib/fiscal/dados";
 import { CAMPOS_ENTRADA, MESES, RECEITAS_FIXAS, brl, num, type ConfigLP, type MesEntrada, type ReceitasTipo, type TipoReceita } from "@/lib/fiscal/lucro-presumido";
-import { PREMISSAS_PADRAO, anexoPadrao, simular, simularProLaboreMaior, type AnexoEscolhido, type Premissas } from "@/lib/fiscal/simples-nacional";
+import { PREMISSAS_PADRAO, anexoDe, ehMercadoria, temMonofasico, temST, simular, simularProLaboreMaior, type AnexoEscolhido, type Premissas } from "@/lib/fiscal/simples-nacional";
 
 const ANEXOS_TXT: [AnexoEscolhido, string][] = [
   ["I", "Anexo I · Comércio"], ["II", "Anexo II · Indústria"], ["III", "Anexo III · Serviços"], ["IV", "Anexo IV · Serviços (INSS por fora)"], ["V", "Anexo V · Serviços"], ["fatorR", "III ou V, pelo Fator R"],
@@ -85,7 +85,7 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
           <p className="text-2xl font-semibold">{s.impedimento ? "Não pode optar pelo Simples" : simplesMelhor ? "Simples Nacional sai mais barato" : "Lucro Presumido sai mais barato"}</p>
           <p className="text-sm">{s.impedimento ?? <>Diferença de <b>{brl(Math.abs(dif))}</b> no período ({pct(Math.abs(dif) / s.receita)} da receita).</>}</p>
           {pr.folhaMensal + pr.proLabore === 0 && <p className="flex items-center gap-2 pt-1 text-sm font-medium text-red-600"><AlertTriangle className="h-4 w-4 shrink-0" />A folha e o pró-labore estão zerados. Sem eles, o resultado pode estar errado: informe abaixo.</p>}
-          {pr.icmsPct === 0 && meses.some((m) => m.rec_mercadorias || m.rec_monofasico) && <p className="flex items-center gap-2 text-sm font-medium text-red-600"><AlertTriangle className="h-4 w-4 shrink-0" />A empresa vende mercadorias e o ICMS está zerado. No Simples ele já está na guia: informe abaixo.</p>}
+          {pr.icmsPct === 0 && s.receitaComIcms > 0 && <p className="flex items-center gap-2 text-sm font-medium text-red-600"><AlertTriangle className="h-4 w-4 shrink-0" />A empresa vende mercadorias sem ST e o ICMS está zerado. No Simples ele já está na guia: informe abaixo ou marque ST na receita.</p>}
         </CardContent>
       </Card>
 
@@ -118,14 +118,29 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
           </div>
           <div className="mt-5 space-y-3 border-t pt-4">
             {usadas.map((u) => (
-              <div key={u.id} className="flex flex-wrap items-center justify-between gap-2">
-                <Label className="text-sm">{u.nome}</Label>
-                <Select value={pr.anexos[u.id] ?? anexoPadrao(u.id)} onValueChange={(v) => mudar({ anexos: { ...pr.anexos, [u.id]: v as AnexoEscolhido } })}>
-                  <SelectTrigger className="w-64" aria-label={`Anexo de ${u.nome}`}><SelectValue /></SelectTrigger>
-                  <SelectContent>{ANEXOS_TXT.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
-                </Select>
+              <div key={u.id} className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label className="text-sm">{u.nome}</Label>
+                  <Select value={anexoDe(pr, u.id)} onValueChange={(v) => mudar({ anexos: { ...pr.anexos, [u.id]: v as AnexoEscolhido } })}>
+                    <SelectTrigger className="w-64" aria-label={`Anexo de ${u.nome}`}><SelectValue /></SelectTrigger>
+                    <SelectContent>{ANEXOS_TXT.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                {ehMercadoria(pr, u.id) && (
+                  <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-md bg-muted/50 px-3 py-2">
+                    <label className="flex items-center gap-2 text-sm">
+                      <Switch checked={temST(pr, u.id)} onCheckedChange={(v) => mudar({ st: { ...pr.st, [u.id]: v } })} aria-label={`ICMS por substituição tributária em ${u.nome}`} />
+                      ICMS por substituição tributária (ST)
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      <Switch checked={temMonofasico(pr, u.id, s.semPisCofins[u.id])}onCheckedChange={(v) => mudar({ monofasico: { ...pr.monofasico, [u.id]: v } })} aria-label={`PIS/COFINS monofásico em ${u.nome}`} />
+                      PIS/COFINS monofásico
+                    </label>
+                  </div>
+                )}
               </div>
             ))}
+            {usadas.some((u) => ehMercadoria(pr, u.id)) && <p className="text-xs text-muted-foreground">Marcado, o imposto sai do DAS. Com ST, o ICMS também sai da conta do Presumido, porque já foi recolhido antes.</p>}
             {ultimoR !== null && <p className="text-xs text-muted-foreground">Fator R no último mês: {pct(ultimoR)}, que leva ao Anexo {ultimoR >= 0.28 ? "III" : "V"} (o corte é 28%).</p>}
           </div>
         </Painel>
@@ -150,7 +165,7 @@ export function SimulacaoSimples({ empresaId, ano, meses, extras, iss, tipos, cf
           <tbody>{s.meses.map((m) => <tr key={m.mes} className="border-t"><td className="px-3 py-1.5">{MESES[m.mes]}</td><td className="px-3 py-1.5 text-right tabular-nums">{num(m.receita)}</td><td className="px-3 py-1.5 text-right tabular-nums">{num(m.rbt12)}</td><td className="px-3 py-1.5 text-right tabular-nums">{pct(m.aliquota)}</td><td className="px-3 py-1.5 text-right tabular-nums">{num(m.das)}</td></tr>)}</tbody>
         </table>
       </div></Card>
-      <p className="text-xs text-muted-foreground">Estimativa para apoiar a decisão. Não verifica atividades proibidas no Simples nem substituição tributária de ICMS. O IR do sócio usa a tabela de 2026, sem dependentes, e a distribuição de lucros não entra na conta. Aplicações financeiras ficam de fora dos dois lados, e retenções não são descontadas.</p>
+      <p className="text-xs text-muted-foreground">Estimativa para apoiar a decisão. Não verifica atividades proibidas no Simples. ICMS-ST e PIS/COFINS monofásico valem para a receita inteira em que forem marcados. O IR do sócio usa a tabela de 2026, sem dependentes, e a distribuição de lucros não entra na conta. Aplicações financeiras ficam de fora dos dois lados, e retenções não são descontadas.</p>
     </div>
   );
 }
