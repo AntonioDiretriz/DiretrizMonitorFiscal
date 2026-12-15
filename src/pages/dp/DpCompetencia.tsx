@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { CelulaValor } from "@/components/dp/CelulaValor";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
-import { STATUS_FOLHA, competenciaValida, exportarPlanilha, fmtMoeda, gerarTxtDominio } from "@/lib/dp/folha";
+import { STATUS_FOLHA, competenciaValida, exportarPlanilha, fmtMoeda, gerarTxtDominio, listaEmails } from "@/lib/dp/folha";
 
 type Rubrica = { id: string; nome: string; codigo: string; posicao: number };
 type Funcionario = { id: string; tipo_calculo: string; codigo: string; nome: string; posicao: number };
@@ -52,6 +52,20 @@ export default function DpCompetencia() {
       return [{ user_id: ownerUserId as string, nome: "Dono do escritório", email: "" }, ...((data ?? []) as { user_id: string; nome: string; email: string }[])];
     },
   });
+  // E-mail do responsável pelo arquivo no cliente (por empresa + setor + módulo)
+  const compInfo = data?.comp as { empresa_id: string; modulo: string; departamento: string | null } | undefined;
+  const contatoKey = ["dp-contato", compInfo?.empresa_id, compInfo?.modulo, compInfo?.departamento ?? ""];
+  const contato = useQuery({
+    queryKey: contatoKey,
+    enabled: !!compInfo,
+    queryFn: async () => {
+      const { data, error } = await db.from("dp_folha_contatos").select("id, emails")
+        .eq("empresa_id", compInfo!.empresa_id).eq("modulo", compInfo!.modulo).eq("departamento", compInfo!.departamento ?? "").maybeSingle();
+      if (error) throw error;
+      return data as { id: string; emails: string } | null;
+    },
+  });
+  const [enviandoRelatorio, setEnviandoRelatorio] = useState(false);
   const valores = useMemo(() => new Map((data?.lancamentos ?? []).map((l) => [`${l.funcionario_id}:${l.rubrica_id}`, Number(l.valor)])), [data]);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
 
@@ -123,6 +137,51 @@ export default function DpCompetencia() {
     refresh(); qc.invalidateQueries({ queryKey: ["dp-competencias"] });
   };
 
+  const editarContato = async () => {
+    const atual = contato.data?.emails ?? "";
+    const novo = window.prompt(
+      `E-mail do responsável pelo arquivo no cliente${comp.departamento ? ` (setor ${comp.departamento})` : ""}.\nRecebe o Excel sempre que ele for gerado. Separe vários com vírgula. Deixe vazio para remover.`,
+      atual,
+    );
+    if (novo === null || novo.trim() === atual) return;
+    const { validos, invalidos } = listaEmails(novo);
+    if (invalidos.length) { toast.error("E-mail inválido", { description: invalidos.join(", ") }); return; }
+    const { error } = validos.length
+      ? await db.from("dp_folha_contatos").upsert(
+          { escritorio_id: ownerUserId, empresa_id: comp.empresa_id, modulo: comp.modulo, departamento: comp.departamento ?? "", emails: validos.join(", ") },
+          { onConflict: "empresa_id,modulo,departamento" })
+      : await db.from("dp_folha_contatos").delete().eq("id", contato.data?.id ?? "");
+    if (error) { toast.error(error.message); return; }
+    toast.success(validos.length ? "E-mail do responsável salvo." : "E-mail do responsável removido.");
+    qc.invalidateQueries({ queryKey: contatoKey });
+  };
+
+  const gerarExcel = async () => {
+    const arquivo = exportarPlanilha({ codigoEmpresa: empresa.codigo_dominio ?? "", razaoSocial: empresa.razao_social, cnpj: empresa.cnpj ?? "", competencia: comp.competencia, rubricas, funcionarios, valores });
+    if (!contato.data?.emails) {
+      toast.info("Planilha gerada. Cadastre o e-mail do responsável para ela ir automaticamente por e-mail.");
+      return;
+    }
+    setEnviandoRelatorio(true);
+    try {
+      const { data: r, error } = await supabase.functions.invoke("enviar-relatorio-folha", {
+        body: { competencia_id: id, arquivo_base64: arquivo.base64, nome_arquivo: arquivo.nome },
+      });
+      let msg = (r as { erro?: string } | null)?.erro;
+      if (error && !msg) {
+        try { msg = (await (error as { context?: Response }).context?.json())?.erro; } catch { /* sem corpo */ }
+        msg = msg ?? (/not found|404/i.test(error.message) ? "A função enviar-relatorio-folha não está publicada." : error.message);
+      }
+      const enviados = (r as { enviados?: string[] } | null)?.enviados ?? [];
+      if (msg) toast.error("Planilha gerada, mas o e-mail não foi enviado", { description: msg });
+      else if (enviados.length) toast.success("Planilha enviada ao responsável", { description: enviados.join(", ") });
+      else toast.info("Planilha gerada. Cadastre o e-mail do responsável para ela ir automaticamente por e-mail.");
+    } finally {
+      setEnviandoRelatorio(false);
+      refresh();
+    }
+  };
+
   const trocarResponsavel = async (uid: string) => {
     if (uid === comp.criado_por) return;
     const { error } = await db.from("dp_folha_competencias").update({ criado_por: uid }).eq("id", id);
@@ -168,6 +227,18 @@ export default function DpCompetencia() {
               <b className="text-foreground">{comp.criado_por_email || "—"}</b>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <Mail className="h-3.5 w-3.5" />
+            <span>E-mail do responsável (recebe o Excel):</span>
+            <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={editarContato} disabled={contato.isLoading}>
+              {contato.data?.emails || "cadastrar"}
+            </button>
+            {comp.relatorio_enviado_em && (
+              <span className="text-emerald-700">
+                · Último envio em {new Date(comp.relatorio_enviado_em).toLocaleString("pt-BR")}{comp.relatorio_enviado_para ? ` (${comp.relatorio_enviado_para})` : ""}
+              </span>
+            )}
+          </div>
           {!vr && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="outline" className={STATUS_FOLHA[comp.status]?.cls}>{STATUS_FOLHA[comp.status]?.label ?? comp.status}</Badge>
@@ -205,8 +276,9 @@ export default function DpCompetencia() {
               ) : null}
             </>
           )}
-          <Button variant="outline" onClick={() => exportarPlanilha({ codigoEmpresa: empresa.codigo_dominio ?? "", razaoSocial: empresa.razao_social, cnpj: empresa.cnpj ?? "", competencia: comp.competencia, rubricas, funcionarios, valores })}>
-            <Download className="mr-2 h-4 w-4" />Excel
+          <Button variant="outline" onClick={gerarExcel} disabled={enviandoRelatorio}
+            title={contato.data?.emails ? `Baixa e envia para ${contato.data.emails}` : "Baixa a planilha"}>
+            {enviandoRelatorio ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}Excel
           </Button>
           <Button variant="outline" onClick={exportarTxt}><Download className="mr-2 h-4 w-4" />TXT Domínio</Button>
           {podeExcluir && (

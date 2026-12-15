@@ -118,7 +118,17 @@ export function exportarPlanilha(p: {
   ws["!cols"] = [{ wch: 10 }, { wch: 10 }, { wch: 42 }, ...p.rubricas.map(() => ({ wch: 18 }))];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Planilha");
-  XLSX.writeFile(wb, `${p.codigoEmpresa || "empresa"}_${p.competencia.replace("/", "-")}.xls`, { bookType: "biff8" });
+  const nome = `${p.codigoEmpresa || "empresa"}_${p.competencia.replace("/", "-")}.xls`;
+  XLSX.writeFile(wb, nome, { bookType: "biff8" });
+  // Mesmo arquivo em base64, para anexar no e-mail ao responsável
+  return { nome, base64: XLSX.write(wb, { bookType: "biff8", type: "base64" }) as string };
+}
+
+/** Separa e valida uma lista de e-mails (vírgula ou ponto e vírgula). */
+export function listaEmails(s: string) {
+  const itens = s.split(/[,;]/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  const validos = itens.filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+  return { validos: [...new Set(validos)], invalidos: itens.filter((e) => !validos.includes(e)) };
 }
 
 // ───────────── TXT de lançamentos do Domínio ─────────────
