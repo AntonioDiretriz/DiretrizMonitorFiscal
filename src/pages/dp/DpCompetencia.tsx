@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, Copy, Download, Eye, Loader2, Lock, Mail, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowLeft, Copy, Download, Eye, Loader2, Lock, Mail, Pencil, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { CelulaValor } from "@/components/dp/CelulaValor";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
-import { STATUS_FOLHA, competenciaValida, exportarPlanilha, fmtMoeda, gerarTxtDominio, listaEmails } from "@/lib/dp/folha";
+import { STATUS_FOLHA, competenciaValida, exportarPlanilha, fmtMoeda, gerarTxtDominio, lerRelacao, listaEmails } from "@/lib/dp/folha";
+import { buscarContato, salvarContato } from "@/lib/dp/contato";
 
 type Rubrica = { id: string; nome: string; codigo: string; posicao: number };
 type Funcionario = { id: string; tipo_calculo: string; codigo: string; nome: string; posicao: number };
@@ -58,14 +59,12 @@ export default function DpCompetencia() {
   const contato = useQuery({
     queryKey: contatoKey,
     enabled: !!compInfo,
-    queryFn: async () => {
-      const { data, error } = await db.from("dp_folha_contatos").select("id, emails")
-        .eq("empresa_id", compInfo!.empresa_id).eq("modulo", compInfo!.modulo).eq("departamento", compInfo!.departamento ?? "").maybeSingle();
-      if (error) throw error;
-      return data as { id: string; emails: string } | null;
-    },
+    queryFn: () => buscarContato(compInfo!),
   });
+  const [emailRascunho, setEmailRascunho] = useState<string | null>(null); // null = mostra o cadastrado
+  const [salvandoEmail, setSalvandoEmail] = useState(false);
   const [enviandoRelatorio, setEnviandoRelatorio] = useState(false);
+  const [importando, setImportando] = useState(false);
   const valores = useMemo(() => new Map((data?.lancamentos ?? []).map((l) => [`${l.funcionario_id}:${l.rubrica_id}`, Number(l.valor)])), [data]);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
 
@@ -137,23 +136,40 @@ export default function DpCompetencia() {
     refresh(); qc.invalidateQueries({ queryKey: ["dp-competencias"] });
   };
 
-  const editarContato = async () => {
-    const atual = contato.data?.emails ?? "";
-    const novo = window.prompt(
-      `E-mail do responsável pelo arquivo no cliente${comp.departamento ? ` (setor ${comp.departamento})` : ""}.\nRecebe o Excel sempre que ele for gerado. Separe vários com vírgula. Deixe vazio para remover.`,
-      atual,
-    );
-    if (novo === null || novo.trim() === atual) return;
-    const { validos, invalidos } = listaEmails(novo);
-    if (invalidos.length) { toast.error("E-mail inválido", { description: invalidos.join(", ") }); return; }
-    const { error } = validos.length
-      ? await db.from("dp_folha_contatos").upsert(
-          { escritorio_id: ownerUserId, empresa_id: comp.empresa_id, modulo: comp.modulo, departamento: comp.departamento ?? "", emails: validos.join(", ") },
-          { onConflict: "empresa_id,modulo,departamento" })
-      : await db.from("dp_folha_contatos").delete().eq("id", contato.data?.id ?? "");
-    if (error) { toast.error(error.message); return; }
-    toast.success(validos.length ? "E-mail do responsável salvo." : "E-mail do responsável removido.");
-    qc.invalidateQueries({ queryKey: contatoKey });
+  const emailCadastrado = contato.data?.emails ?? "";
+  const emailCampo = emailRascunho ?? emailCadastrado;
+  const salvarEmail = async () => {
+    if (emailCampo.trim() === emailCadastrado) { setEmailRascunho(null); return; }
+    setSalvandoEmail(true);
+    const erro = await salvarContato(comp, ownerUserId, emailCampo);
+    setSalvandoEmail(false);
+    if (erro) { toast.error("E-mail não salvo", { description: erro }); return; }
+    toast.success(listaEmails(emailCampo).validos.length ? "E-mail do responsável salvo." : "E-mail do responsável removido.");
+    setEmailRascunho(null);
+    qc.invalidateQueries({ queryKey: ["dp-contato"] });
+  };
+
+  /** Acrescenta os funcionários de uma relação do Domínio (PDF/Excel), sem repetir códigos já na planilha. */
+  const importarRelacao = async (file: File) => {
+    setImportando(true);
+    try {
+      const { funcionarios: lidos } = await lerRelacao(file);
+      if (!lidos.length) { toast.error("Nenhum funcionário encontrado no arquivo", { description: "Use a Relação de Empregados, o Extrato/Folha Mensal ou os Movimentos exportados do Domínio." }); return; }
+      const existentes = new Set(funcionarios.map((f) => (f.codigo || "").replace(/^0+/, "")));
+      const novos = lidos.filter((f) => !existentes.has(f.codigo.replace(/^0+/, "")));
+      if (!novos.length) { toast.info(`Os ${lidos.length} funcionários do arquivo já estão na planilha.`); return; }
+      const { error } = await db.from("dp_folha_funcionarios")
+        .insert(novos.map((f, i) => ({ competencia_id: id, tipo_calculo: "11", codigo: f.codigo, nome: f.nome, posicao: funcionarios.length + i })));
+      if (error) { toast.error("Não foi possível importar", { description: error.message }); return; }
+      toast.success(`${novos.length} funcionário(s) importado(s)`, {
+        description: lidos.length > novos.length ? `${lidos.length - novos.length} já estavam na planilha.` : undefined,
+      });
+      refresh();
+    } catch (e) {
+      toast.error("Não foi possível ler o arquivo", { description: (e as Error).message });
+    } finally {
+      setImportando(false);
+    }
   };
 
   const gerarExcel = async () => {
@@ -227,18 +243,6 @@ export default function DpCompetencia() {
               <b className="text-foreground">{comp.criado_por_email || "—"}</b>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Mail className="h-3.5 w-3.5" />
-            <span>E-mail do responsável (recebe o Excel):</span>
-            <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={editarContato} disabled={contato.isLoading}>
-              {contato.data?.emails || "cadastrar"}
-            </button>
-            {comp.relatorio_enviado_em && (
-              <span className="text-emerald-700">
-                · Último envio em {new Date(comp.relatorio_enviado_em).toLocaleString("pt-BR")}{comp.relatorio_enviado_para ? ` (${comp.relatorio_enviado_para})` : ""}
-              </span>
-            )}
-          </div>
           {!vr && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="outline" className={STATUS_FOLHA[comp.status]?.cls}>{STATUS_FOLHA[comp.status]?.label ?? comp.status}</Badge>
@@ -291,6 +295,28 @@ export default function DpCompetencia() {
           )}
         </div>
       </div>
+
+      <Card className="border-primary/30 bg-primary/5">
+        <CardContent className="space-y-2 p-4">
+          <h2 className="flex items-center gap-2 text-sm font-semibold"><Mail className="h-4 w-4 text-primary" />E-mail do gestor / responsável no cliente</h2>
+          <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); salvarEmail(); }}>
+            <Input className="h-9 max-w-md flex-1 bg-background" type="text" inputMode="email" placeholder="gestor@empresa.com.br"
+              value={emailCampo} disabled={contato.isLoading} onChange={(e) => setEmailRascunho(e.target.value)} />
+            <Button type="submit" size="sm" disabled={salvandoEmail || contato.isLoading || emailCampo.trim() === emailCadastrado}>
+              {salvandoEmail && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Salvar e-mail
+            </Button>
+          </form>
+          <p className="text-xs text-muted-foreground">
+            Ao clicar em <b>Excel</b>, a planilha é baixada e enviada automaticamente para este e-mail. Vale para todas as competências de {empresa.razao_social}
+            {comp.departamento ? ` (setor ${comp.departamento})` : ""}. Separe vários com vírgula.
+          </p>
+          {comp.relatorio_enviado_em && (
+            <p className="text-xs text-emerald-700">
+              Último envio em {new Date(comp.relatorio_enviado_em).toLocaleString("pt-BR")}{comp.relatorio_enviado_para ? ` para ${comp.relatorio_enviado_para}` : ""}
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardContent className="p-4">
@@ -345,7 +371,7 @@ export default function DpCompetencia() {
                 </tr>
               ))}
               {funcionarios.length === 0 && (
-                <tr><td colSpan={rubricas.length + 4} className="p-8 text-center text-muted-foreground">Nenhum funcionário. Adicione abaixo ou importe ao criar a competência.</td></tr>
+                <tr><td colSpan={rubricas.length + 4} className="p-8 text-center text-muted-foreground">Nenhum funcionário. Use “Importar funcionários do Domínio” abaixo ou adicione um a um.</td></tr>
               )}
             </tbody>
             <tfoot className="border-t-2 bg-muted font-semibold">
@@ -357,11 +383,18 @@ export default function DpCompetencia() {
             </tfoot>
           </table>
         </div>
-        <div className="border-t p-3">
+        <div className="flex flex-wrap items-center gap-2 border-t p-3">
           <Button size="sm" variant="outline" onClick={async () => {
             await db.from("dp_folha_funcionarios").insert({ competencia_id: id, nome: "NOVO FUNCIONÁRIO", posicao: funcionarios.length });
             refresh();
           }}><Plus className="mr-1 h-4 w-4" />Adicionar funcionário</Button>
+          <Button size="sm" variant="outline" asChild disabled={importando}>
+            <label className="cursor-pointer" title="Relação de Empregados, Extrato/Folha Mensal ou Movimentos do Domínio (PDF ou Excel)">
+              {importando ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Upload className="mr-1 h-4 w-4" />}Importar funcionários do Domínio
+              <input type="file" className="hidden" accept=".pdf,application/pdf,.xls,.xlsx,.csv" disabled={importando}
+                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importarRelacao(f); }} />
+            </label>
+          </Button>
         </div>
       </Card>
     </div>

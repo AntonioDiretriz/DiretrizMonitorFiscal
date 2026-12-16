@@ -15,8 +15,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  STATUS_FOLHA, chaveCompetencia, competenciaValida, lerPlanilha, lerRelacaoEmpregados, proximaCompetencia, type ModuloFolha,
+  STATUS_FOLHA, chaveCompetencia, competenciaValida, lerPlanilha, lerRelacao, listaEmails, proximaCompetencia, type ModuloFolha,
+  type PlanilhaLida,
 } from "@/lib/dp/folha";
+import { buscarContato, salvarContato } from "@/lib/dp/contato";
 
 type Competencia = {
   id: string; empresa_id: string; competencia: string; departamento: string; status: string; created_at: string;
@@ -378,7 +380,7 @@ function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: 
   );
 }
 
-type Origem = "copiar" | "branco" | "excel" | "pdf";
+type Origem = "copiar" | "branco" | "excel" | "relacao";
 
 function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresas, competencias, onCriada }: {
   aberta: boolean; onOpenChange: (o: boolean) => void; modulo: ModuloFolha; empresaInicial?: string;
@@ -393,6 +395,15 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   const [origem, setOrigem] = useState<Origem>("copiar");
   const [arquivo, setArquivo] = useState<File | null>(null);
   const [salvando, setSalvando] = useState(false);
+  // E-mail do responsável/gestor no cliente (cadastro por empresa + setor)
+  const setorNorm = setor.trim().toUpperCase();
+  const contato = useQuery({
+    queryKey: ["dp-contato", empresaId, modulo, setorNorm],
+    enabled: aberta && !!empresaId,
+    queryFn: () => buscarContato({ empresa_id: empresaId, modulo, departamento: setorNorm }),
+  });
+  const [email, setEmail] = useState<string | null>(null); // null = ainda não editado: mostra o cadastrado
+  const emailAtual = email ?? contato.data?.emails ?? "";
 
   /** Última competência da empresa no setor (base para copiar funcionários e rubricas). */
   const ultimaDe = (emp: string, set: string) => competencias
@@ -413,7 +424,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   const abrir = (o: boolean) => {
     if (o) {
       const emp = empresaInicial ?? "";
-      setEmpresaId(emp); setFiltro(""); setSetor(""); setArquivo(null);
+      setEmpresaId(emp); setFiltro(""); setSetor(""); setArquivo(null); setEmail(null);
       sugerir(emp, "");
     }
     onOpenChange(o);
@@ -424,9 +435,26 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   async function criar() {
     if (!empresaId) { toast.error("Selecione a empresa."); return; }
     if (!competenciaValida(comp)) { toast.error("Competência inválida. Use MM/AAAA."); return; }
-    if ((origem === "excel" || origem === "pdf") && !arquivo) { toast.error("Selecione o arquivo."); return; }
+    if ((origem === "excel" || origem === "relacao") && !arquivo) { toast.error("Selecione o arquivo."); return; }
+    if (listaEmails(emailAtual).invalidos.length) { toast.error("E-mail do responsável inválido", { description: listaEmails(emailAtual).invalidos.join(", ") }); return; }
     setSalvando(true);
     try {
+      // Lê o arquivo ANTES de criar a competência: se não der para ler, nada é criado
+      let planilha: PlanilhaLida | null = null;
+      let relacao: { codigo: string; nome: string }[] | null = null;
+      if (origem === "excel" && arquivo) {
+        try {
+          planilha = await lerPlanilha(arquivo);
+        } catch {
+          // Não é a planilha "Relação de valores para folha": tenta como relação de funcionários
+          relacao = (await lerRelacao(arquivo)).funcionarios;
+          if (!relacao.length) throw new Error("Não reconheci a planilha. Use o modelo “Relação de valores para folha” ou uma relação com as colunas Código e Nome.");
+        }
+      } else if (origem === "relacao" && arquivo) {
+        relacao = (await lerRelacao(arquivo)).funcionarios;
+        if (!relacao.length) throw new Error("Nenhum funcionário encontrado no arquivo. Use a Relação de Empregados, o Extrato/Folha Mensal ou os Movimentos exportados do Domínio (PDF ou Excel).");
+      }
+
       const { data: c, error } = await db.from("dp_folha_competencias")
         .insert({ escritorio_id: ownerUserId, empresa_id: empresaId, modulo, competencia: comp, departamento: setor.trim().toUpperCase() }).select("id").single();
       if (error) throw new Error(error.code === "23505"
@@ -442,8 +470,8 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
         if (funcs?.length) await db.from("dp_folha_funcionarios").insert(funcs.map((f) => ({ ...f, competencia_id: c.id })));
       } else if (origem === "branco" && modulo === "vr") {
         await db.from("dp_folha_rubricas").insert({ competencia_id: c.id, nome: "VALE REFEIÇÃO", codigo: "0253", posicao: 0 });
-      } else if (origem === "excel" && arquivo) {
-        const p = await lerPlanilha(arquivo);
+      } else if (planilha) {
+        const p = planilha;
         const { data: rubs } = await db.from("dp_folha_rubricas").insert(p.rubricas.map((r, i) => ({ ...r, posicao: i, competencia_id: c.id }))).select("id, posicao");
         const { data: funcs } = await db.from("dp_folha_funcionarios").insert(p.funcionarios.map((f, i) => ({ tipo_calculo: f.tipo_calculo, codigo: f.codigo, nome: f.nome, posicao: i, competencia_id: c.id }))).select("id, posicao");
         const lanc: { funcionario_id: string; rubrica_id: string; valor: number }[] = [];
@@ -457,17 +485,25 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
           if (emp && !emp.codigo_dominio) await db.from("empresas").update({ codigo_dominio: p.codigoEmpresa }).eq("id", empresaId);
         }
         toast.success(`Importado: ${p.funcionarios.length} funcionários e ${p.rubricas.length} rubricas`);
-      } else if (origem === "pdf" && arquivo) {
-        const r = await lerRelacaoEmpregados(arquivo);
-        if (!r.funcionarios.length) throw new Error("Nenhum funcionário encontrado. Use o PDF “Relação de Empregados” do Domínio.");
+      } else if (relacao) {
+        // Funcionários da relação; as rubricas vêm da competência anterior (ou VR padrão)
         if (ultima) {
           const { data: rubs } = await db.from("dp_folha_rubricas").select("nome, codigo, posicao").eq("competencia_id", ultima.id);
           if (rubs?.length) await db.from("dp_folha_rubricas").insert(rubs.map((x) => ({ ...x, competencia_id: c.id })));
         } else if (modulo === "vr") {
           await db.from("dp_folha_rubricas").insert({ competencia_id: c.id, nome: "VALE REFEIÇÃO", codigo: "0253", posicao: 0 });
         }
-        await db.from("dp_folha_funcionarios").insert(r.funcionarios.map((f, i) => ({ tipo_calculo: "11", codigo: f.codigo, nome: f.nome, posicao: i, competencia_id: c.id })));
-        toast.success(`Importado: ${r.funcionarios.length} funcionários`);
+        const { error: errF } = await db.from("dp_folha_funcionarios")
+          .insert(relacao.map((f, i) => ({ tipo_calculo: "11", codigo: f.codigo, nome: f.nome, posicao: i, competencia_id: c.id })));
+        if (errF) toast.error("Competência criada, mas os funcionários não foram gravados", { description: errF.message });
+        else toast.success(`Importado: ${relacao.length} funcionários`);
+      }
+
+      // E-mail do responsável no cliente (só grava se mudou)
+      if (emailAtual.trim() !== (contato.data?.emails ?? "")) {
+        const erroEmail = await salvarContato({ empresa_id: empresaId, modulo, departamento: setorNorm }, ownerUserId, emailAtual);
+        if (erroEmail) toast.error("Competência criada, mas o e-mail do responsável não foi salvo", { description: erroEmail });
+        qc.invalidateQueries({ queryKey: ["dp-contato"] });
       }
       qc.invalidateQueries({ queryKey: ["dp-competencias", modulo] });
       qc.invalidateQueries({ queryKey: ["dp-empresas"] });
@@ -482,13 +518,13 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
 
   return (
     <Dialog open={aberta} onOpenChange={abrir}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader><DialogTitle>Nova competência — {modulo === "vr" ? "VR" : "Variáveis"}</DialogTitle></DialogHeader>
         <div className="space-y-4">
           <div className="space-y-1.5">
             <Label>Empresa</Label>
             <Select value={empresaId} onValueChange={(v) => {
-              setEmpresaId(v); setSetor("");
+              setEmpresaId(v); setSetor(""); setEmail(null);
               sugerir(v, "");
             }}>
               <SelectTrigger><SelectValue placeholder="Selecione a empresa" /></SelectTrigger>
@@ -502,7 +538,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
           <div className="space-y-1.5">
             <Label htmlFor="nova-setor">Setor / departamento do cliente <span className="font-normal text-muted-foreground">(opcional)</span></Label>
             <Input id="nova-setor" list="setores-empresa" value={setor} placeholder="Ex.: LOJA CENTRO, ADMINISTRATIVO"
-              onChange={(e) => { setSetor(e.target.value); sugerir(empresaId, e.target.value); }} />
+              onChange={(e) => { setSetor(e.target.value); setEmail(null); sugerir(empresaId, e.target.value); }} />
             <datalist id="setores-empresa">{setoresDaEmpresa.map((s) => <option key={s} value={s} />)}</datalist>
             <p className="text-xs text-muted-foreground">Use quando a empresa tiver mais de uma planilha no mesmo mês. Cada setor tem seu próprio link para o cliente.</p>
           </div>
@@ -517,14 +553,30 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
               <SelectContent>
                 {ultima && <SelectItem value="copiar">Copiar funcionários e rubricas de {rotulo(ultima)}</SelectItem>}
                 <SelectItem value="branco">Planilha em branco</SelectItem>
-                <SelectItem value="excel">Importar planilha Excel</SelectItem>
-                <SelectItem value="pdf">Importar PDF “Relação de Empregados” (Domínio)</SelectItem>
+                <SelectItem value="relacao">Importar relação de funcionários do Domínio (PDF ou Excel)</SelectItem>
+                <SelectItem value="excel">Importar planilha “Relação de valores para folha” (Excel)</SelectItem>
               </SelectContent>
             </Select>
           </div>
-          {(origem === "excel" || origem === "pdf") && (
-            <Input type="file" accept={origem === "excel" ? ".xls,.xlsx" : ".pdf,application/pdf"} onChange={(e) => setArquivo(e.target.files?.[0] ?? null)} />
+          {(origem === "excel" || origem === "relacao") && (
+            <div className="space-y-1">
+              <Input type="file" accept={origem === "excel" ? ".xls,.xlsx,.csv" : ".pdf,application/pdf,.xls,.xlsx,.csv"} onChange={(e) => setArquivo(e.target.files?.[0] ?? null)} />
+              {origem === "relacao" && (
+                <p className="text-xs text-muted-foreground">
+                  Serve a Relação de Empregados, o Extrato/Folha Mensal ou os Movimentos de uma rubrica (VR, VT…), exportados do Domínio em PDF ou Excel.
+                  {ultima ? ` As rubricas são copiadas de ${rotulo(ultima)}.` : ""}
+                </p>
+              )}
+            </div>
           )}
+          <div className="space-y-1.5 rounded-md border border-primary/30 bg-primary/5 p-3">
+            <Label htmlFor="nova-email">E-mail do gestor / responsável no cliente</Label>
+            <Input id="nova-email" type="text" inputMode="email" placeholder="gestor@empresa.com.br" value={emailAtual}
+              disabled={!empresaId || contato.isLoading} onChange={(e) => setEmail(e.target.value)} />
+            <p className="text-xs text-muted-foreground">
+              Recebe o Excel automaticamente sempre que o DP gerar a planilha{setorNorm ? ` do setor ${setorNorm}` : ""}. Vale para todas as competências desta empresa. Separe vários com vírgula.
+            </p>
+          </div>
           <Button className="w-full" onClick={criar} disabled={salvando}>
             {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Criar competência
           </Button>

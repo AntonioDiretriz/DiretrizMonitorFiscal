@@ -164,8 +164,14 @@ export function gerarTxtDominio(p: {
   return { texto: linhas.map((l) => l + "\r\n").join(""), linhas: linhas.length, problemas: [...new Set(problemas)], nome: `${d}.txt` };
 }
 
-// ───────────── PDF "Relação de Empregados" do Domínio ─────────────
+// ───────────── Relação de funcionários exportada do Domínio (PDF ou Excel) ─────────────
+// Aceita os relatórios que a equipe costuma exportar:
+//   • "Relação de Empregados"            → tabela Código | Nome | Cargo…
+//   • "Extrato Mensal" / Folha Mensal    → um bloco por empregado com "Empr.: 483 NOME"
+//   • "Movimentos" por rubrica (VR, VT…)  → tabela Código | Nome | Referência | Valor…
+//   • Planilha Excel/CSV com colunas Código e Nome (em qualquer posição)
 type ItemPdf = { str: string; x: number; y: number; w: number };
+export type FuncionarioRelacao = { codigo: string; nome: string };
 const LIMITE_CARGO = 159.5;
 
 function palavras(it: ItemPdf) {
@@ -177,28 +183,104 @@ function palavras(it: ItemPdf) {
   return out;
 }
 
-export function interpretarRelacao(paginas: ItemPdf[][]) {
-  let razaoSocial = "";
-  const funcionarios: { codigo: string; nome: string }[] = [];
-  for (const itens of paginas) {
-    const linhas = new Map<number, ItemPdf[]>();
-    for (const it of itens) {
-      if (!it.str) continue;
-      const y = Math.round(it.y);
-      const k = [...linhas.keys()].find((ky) => Math.abs(ky - y) <= 2) ?? y;
-      linhas.set(k, [...(linhas.get(k) ?? []), it]);
+/** Agrupa os textos da página em linhas (de cima para baixo, da esquerda para a direita). */
+function linhasDaPagina(itens: ItemPdf[]) {
+  const linhas = new Map<number, ItemPdf[]>();
+  for (const it of itens) {
+    if (!it.str) continue;
+    const y = Math.round(it.y);
+    const k = [...linhas.keys()].find((ky) => Math.abs(ky - y) <= 2) ?? y;
+    linhas.set(k, [...(linhas.get(k) ?? []), it]);
+  }
+  return [...linhas.keys()].sort((a, b) => b - a).map((y) => linhas.get(y)!.sort((a, b) => a.x - b.x));
+}
+
+const limparNome = (n: string) => n.replace(/\s+/g, " ").replace(/^[\s\-–—:]+|[\s\-–—:]+$/g, "").toUpperCase();
+const ehRotulo = (t: string) => /:\s*$/.test(t.trim());
+const ROTULO_EMPREGADO = /^\s*Empr(?:egado)?\.?\s*:/i;
+
+/** Razão social: linha "Empresa: 26 - NOME" (sem o código do Domínio), senão a 1ª linha do cabeçalho. */
+function razaoSocialDe(paginas: ItemPdf[][]) {
+  for (const itens of paginas.slice(0, 1)) {
+    for (const its of linhasDaPagina(itens)) {
+      const i = its.findIndex((it) => /^\s*Empresa\s*:/i.test(it.str));
+      if (i < 0) continue;
+      const resto = its[i].str.replace(/^\s*Empresa\s*:/i, "").trim() || its.slice(i + 1).find((it) => it.str.trim() && !ehRotulo(it.str))?.str || "";
+      return limparNome(resto.replace(/^\d+\s*[-–]\s*/, ""));
     }
-    const ys = [...linhas.keys()].sort((a, b) => b - a);
-    let dentro = false;
-    let ultimo: { codigo: string; nome: string } | null = null;
-    for (const y of ys) {
-      const its = linhas.get(y)!;
-      const texto = its.map((i) => i.str).join(" ").replace(/\s+/g, " ").trim();
-      if (!dentro) {
-        if (/^\s*C[óo]digo\s+Nome/i.test(texto)) dentro = true;
-        else if (!razaoSocial && its[0] && its[0].x < 50 && texto) razaoSocial = its.filter((i) => i.x < 400).map((i) => i.str.trim()).filter(Boolean).join(" ");
+  }
+  return "";
+}
+
+/** Extrato Mensal / Folha Mensal: "Empr.: 483 ABNER LUCAS DA SILVA SANTOS". */
+function relacaoPorRotulo(paginas: ItemPdf[][]): FuncionarioRelacao[] {
+  const out: FuncionarioRelacao[] = [];
+  for (const itens of paginas) {
+    for (const its of linhasDaPagina(itens)) {
+      const i = its.findIndex((it) => ROTULO_EMPREGADO.test(it.str));
+      if (i < 0) continue;
+      // O valor pode vir no mesmo item ("Empr.: 483 NOME") ou nos itens seguintes, até o próximo rótulo
+      let texto = its[i].str.replace(ROTULO_EMPREGADO, "");
+      for (const it of its.slice(i + 1)) { if (ehRotulo(it.str)) break; texto += " " + it.str; }
+      const m = texto.trim().match(/^(\d+)\s*[-–]?\s*(.+)$/);
+      if (m) out.push({ codigo: m[1], nome: limparNome(m[2]) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Tabela com cabeçalho em colunas separadas ("Código" | "Nome" | "Referência"…):
+ * o nome vai do início da coluna Nome até o começo da coluna seguinte.
+ */
+function relacaoPorColunas(paginas: ItemPdf[][]): FuncionarioRelacao[] | null {
+  const out: FuncionarioRelacao[] = [];
+  let achouCabecalho = false;
+  for (const itens of paginas) {
+    let col: { cod: number; nome: number; prox: number } | null = null;
+    let ultimo: FuncionarioRelacao | null = null;
+    for (const its of linhasDaPagina(itens)) {
+      if (!col) {
+        const cod = its.find((it) => /^\s*C[óo]d(igo|\.)?\s*$/i.test(it.str));
+        const nome = its.find((it) => /^\s*Nome\b/i.test(it.str));
+        if (cod && nome && nome.x > cod.x) {
+          const prox = its.find((it) => it.x > nome.x + 5 && it.str.trim());
+          if (!prox) return null; // cabeçalho num item só: fica com o leitor clássico
+          col = { cod: cod.x, nome: nome.x, prox: prox.x };
+          achouCabecalho = true;
+        }
         continue;
       }
+      const texto = its.map((i) => i.str).join(" ");
+      if (/^\s*(Departamento|Total|Empresa|P[áa]gina)\b/i.test(texto)) { ultimo = null; continue; }
+      const ws = its.flatMap(palavras);
+      const codigo = ws.find((w) => w.x < col!.nome - 2);
+      const nomeWs = ws.filter((w) => w.x >= col!.nome - 3 && w.x < col!.prox - 3).map((w) => w.t);
+      const outrasColunas = ws.some((w) => w.x >= col!.prox - 3);
+      const nomeNaColuna = its.some((it) => Math.abs(it.x - col!.nome) <= 6);
+      if (codigo && /^\d+$/.test(codigo.t) && nomeNaColuna && nomeWs.length && outrasColunas) {
+        ultimo = { codigo: codigo.t, nome: limparNome(nomeWs.join(" ")) };
+        out.push(ultimo);
+      } else if (ultimo && !codigo && nomeWs.length && !outrasColunas) {
+        ultimo.nome = limparNome(`${ultimo.nome} ${nomeWs.join(" ")}`); // nome quebrado em duas linhas
+        ultimo = null;
+      } else {
+        ultimo = null;
+      }
+    }
+  }
+  return achouCabecalho ? out : null;
+}
+
+/** Layout clássico da "Relação de Empregados" (cabeçalho "Código Nome" num item só, cargo em x≈160). */
+function relacaoClassica(paginas: ItemPdf[][]): FuncionarioRelacao[] {
+  const funcionarios: FuncionarioRelacao[] = [];
+  for (const itens of paginas) {
+    let dentro = false;
+    let ultimo: FuncionarioRelacao | null = null;
+    for (const its of linhasDaPagina(itens)) {
+      const texto = its.map((i) => i.str).join(" ").replace(/\s+/g, " ").trim();
+      if (!dentro) { if (/^\s*C[óo]digo\s+Nome/i.test(texto)) dentro = true; continue; }
       if (/^\s*Departamento:/i.test(texto) || /Total de empregados/i.test(texto)) { ultimo = null; continue; }
       const nomeItens: ItemPdf[] = [];
       for (const it of its) {
@@ -223,7 +305,24 @@ export function interpretarRelacao(paginas: ItemPdf[][]) {
       }
     }
   }
-  return { razaoSocial, funcionarios };
+  return funcionarios;
+}
+
+/** Um funcionário por código (o mesmo aparece em várias rubricas/páginas), na ordem do relatório. */
+function semRepetidos(lista: FuncionarioRelacao[]) {
+  const vistos = new Set<string>();
+  return lista.filter((f) => {
+    const k = f.codigo || f.nome;
+    if (!f.nome || vistos.has(k)) return false;
+    vistos.add(k);
+    return true;
+  });
+}
+
+export function interpretarRelacao(paginas: ItemPdf[][]) {
+  const porRotulo = relacaoPorRotulo(paginas);
+  const funcionarios = porRotulo.length ? porRotulo : (relacaoPorColunas(paginas) ?? relacaoClassica(paginas));
+  return { razaoSocial: razaoSocialDe(paginas), funcionarios: semRepetidos(funcionarios) };
 }
 
 export async function lerRelacaoEmpregados(file: File) {
@@ -237,4 +336,39 @@ export async function lerRelacaoEmpregados(file: File) {
     paginas.push(c.items.flatMap((i) => ("str" in i ? [{ str: i.str, x: i.transform[4] as number, y: i.transform[5] as number, w: i.width }] : [])));
   }
   return interpretarRelacao(paginas);
+}
+
+/** Relação em Excel/CSV: procura a linha de cabeçalho com "Código" e "Nome" (em qualquer coluna). */
+export function interpretarRelacaoTabela(rows: unknown[][]): FuncionarioRelacao[] {
+  const ehCod = (v: unknown) => /^c[óo]d(igo|\.)?(\s+(do\s+)?(empregado|funcion[áa]rio|empr\.?))?$/i.test(s(v));
+  const ehNome = (v: unknown) => /^nome(\s+(do\s+)?(empregado|funcion[áa]rio|colaborador)s?)?$/i.test(s(v));
+  for (let h = 0; h < rows.length; h++) {
+    const ic = rows[h].findIndex(ehCod), inn = rows[h].findIndex(ehNome);
+    if (ic < 0 || inn < 0) continue;
+    const out: FuncionarioRelacao[] = [];
+    for (const r of rows.slice(h + 1)) {
+      const codigo = s(r[ic]).replace(/\.0+$/, ""), nome = limparNome(s(r[inn]));
+      if (/^total/i.test(nome) || /^total/i.test(codigo)) continue;
+      if (/^\d+$/.test(codigo) && nome) out.push({ codigo, nome });
+    }
+    if (out.length) return semRepetidos(out);
+  }
+  // Sem cabeçalho: linhas "483 | NOME" ou "483 - NOME" na primeira coluna
+  const soltos = rows.flatMap((r) => {
+    const m = `${s(r[0])} ${s(r[1])}`.trim().match(/^(\d+)\s*[-–]?\s+([A-ZÀ-Ú][A-ZÀ-Ú .'-]{3,})$/i);
+    return m ? [{ codigo: m[1], nome: limparNome(m[2]) }] : [];
+  });
+  return semRepetidos(soltos);
+}
+
+/** Lê a relação de funcionários do Domínio em PDF, Excel ou CSV. */
+export async function lerRelacao(file: File) {
+  if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") return lerRelacaoEmpregados(file);
+  const wb = XLSX.read(await file.arrayBuffer());
+  for (const nome of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[nome], { header: 1, raw: false, defval: "" });
+    const funcionarios = interpretarRelacaoTabela(rows);
+    if (funcionarios.length) return { razaoSocial: "", funcionarios };
+  }
+  return { razaoSocial: "", funcionarios: [] as FuncionarioRelacao[] };
 }
