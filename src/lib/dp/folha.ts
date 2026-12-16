@@ -97,7 +97,7 @@ type Func = { id: string; tipo_calculo: string; codigo: string; nome: string };
 export function exportarPlanilha(p: {
   codigoEmpresa: string; razaoSocial: string; cnpj: string; competencia: string;
   rubricas: Rub[]; funcionarios: Func[]; valores: Map<string, number>;
-}) {
+}, baixar = true) {
   const aoa: (string | number)[][] = [
     ["RELAÇÃO DE VALORES PARA FOLHA DE PAGAMENTO"], [],
     ["Codigo Empresa:", "", p.codigoEmpresa], ["Razão Social:", "", p.razaoSocial],
@@ -119,7 +119,7 @@ export function exportarPlanilha(p: {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Planilha");
   const nome = `${p.codigoEmpresa || "empresa"}_${p.competencia.replace("/", "-")}.xls`;
-  XLSX.writeFile(wb, nome, { bookType: "biff8" });
+  if (baixar) XLSX.writeFile(wb, nome, { bookType: "biff8" });
   // Mesmo arquivo em base64, para anexar no e-mail ao responsável
   return { nome, base64: XLSX.write(wb, { bookType: "biff8", type: "base64" }) as string };
 }

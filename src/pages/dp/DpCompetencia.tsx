@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, Copy, Download, Eye, Loader2, Lock, Mail, Pencil, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, Copy, Download, Eye, Loader2, Lock, Mail, Pencil, Plus, RotateCcw, Send, Trash2, Upload, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -172,12 +172,20 @@ export default function DpCompetencia() {
     }
   };
 
-  const gerarExcel = async () => {
-    const arquivo = exportarPlanilha({ codigoEmpresa: empresa.codigo_dominio ?? "", razaoSocial: empresa.razao_social, cnpj: empresa.cnpj ?? "", competencia: comp.competencia, rubricas, funcionarios, valores });
-    if (!contato.data?.emails) {
-      toast.info("Planilha gerada. Cadastre o e-mail do responsável para ela ir automaticamente por e-mail.");
-      return;
-    }
+  const planilha = (baixar: boolean) => exportarPlanilha({ codigoEmpresa: empresa.codigo_dominio ?? "", razaoSocial: empresa.razao_social, cnpj: empresa.cnpj ?? "", competencia: comp.competencia, rubricas, funcionarios, valores }, baixar);
+
+  /** Só baixa a planilha. */
+  const baixarExcel = () => { planilha(true); };
+
+  /** Manda a planilha ao responsável do cliente, depois de confirmar o destinatário. */
+  const enviarAoCliente = async () => {
+    const destino = contato.data?.emails;
+    if (!destino) { toast.error("Cadastre e salve o e-mail do responsável no quadro abaixo antes de enviar."); return; }
+    if (emailCampo.trim() !== emailCadastrado) { toast.error("Salve o e-mail alterado antes de enviar."); return; }
+    if (!funcionarios.length) { toast.error("A planilha está sem funcionários."); return; }
+    const reenvio = comp.relatorio_enviado_em ? `\n\nJá foi enviada em ${new Date(comp.relatorio_enviado_em).toLocaleString("pt-BR")}. Enviar de novo?` : "";
+    if (!window.confirm(`Enviar a planilha de ${comp.competencia} para ${destino}?${reenvio}`)) return;
+    const arquivo = planilha(false);
     setEnviandoRelatorio(true);
     try {
       const { data: r, error } = await supabase.functions.invoke("enviar-relatorio-folha", {
@@ -190,8 +198,8 @@ export default function DpCompetencia() {
       }
       const enviados = (r as { enviados?: string[] } | null)?.enviados ?? [];
       if (msg) toast.error("Planilha gerada, mas o e-mail não foi enviado", { description: msg });
-      else if (enviados.length) toast.success("Planilha enviada ao responsável", { description: enviados.join(", ") });
-      else toast.info("Planilha gerada. Cadastre o e-mail do responsável para ela ir automaticamente por e-mail.");
+      else if (enviados.length) toast.success("Planilha enviada ao cliente", { description: enviados.join(", ") });
+      else toast.error("Nenhum e-mail válido cadastrado para esta empresa e setor.");
     } finally {
       setEnviandoRelatorio(false);
       refresh();
@@ -280,9 +288,10 @@ export default function DpCompetencia() {
               ) : null}
             </>
           )}
-          <Button variant="outline" onClick={gerarExcel} disabled={enviandoRelatorio}
-            title={contato.data?.emails ? `Baixa e envia para ${contato.data.emails}` : "Baixa a planilha"}>
-            {enviandoRelatorio ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}Excel
+          <Button variant="outline" onClick={baixarExcel}><Download className="mr-2 h-4 w-4" />Excel</Button>
+          <Button onClick={enviarAoCliente} disabled={enviandoRelatorio}
+            title={contato.data?.emails ? `Envia a planilha para ${contato.data.emails}` : "Cadastre o e-mail do responsável abaixo"}>
+            {enviandoRelatorio ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}Enviar ao cliente
           </Button>
           <Button variant="outline" onClick={exportarTxt}><Download className="mr-2 h-4 w-4" />TXT Domínio</Button>
           {podeExcluir && (
@@ -307,7 +316,7 @@ export default function DpCompetencia() {
             </Button>
           </form>
           <p className="text-xs text-muted-foreground">
-            Ao clicar em <b>Excel</b>, a planilha é baixada e enviada automaticamente para este e-mail. Vale para todas as competências de {empresa.razao_social}
+            O botão <b>Enviar ao cliente</b> manda a planilha em anexo para este e-mail (o <b>Excel</b> só baixa). Vale para todas as competências de {empresa.razao_social}
             {comp.departamento ? ` (setor ${comp.departamento})` : ""}. Separe vários com vírgula.
           </p>
           {comp.relatorio_enviado_em && (
