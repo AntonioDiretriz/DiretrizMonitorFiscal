@@ -31,6 +31,10 @@ const ordenar = (a: Competencia, b: Competencia) =>
 const rotulo = (c: Pick<Competencia, "competencia" | "departamento">) => c.departamento ? `${c.competencia} · ${c.departamento}` : c.competencia;
 type EmpresaDP = { id: string; razao_social: string; cnpj: string; codigo_dominio: string | null; grupo_economico: string | null };
 const SEM_GRUPO = "Sem grupo econômico";
+const MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const anoDe = (c: string) => (competenciaValida(c) ? c.slice(3) : "");
+const mesDe = (c: string) => (competenciaValida(c) ? c.slice(0, 2) : "");
+const nomeMes = (c: string) => (competenciaValida(c) ? `${MESES[Number(c.slice(0, 2)) - 1]} de ${c.slice(3)}` : c || "Sem competência");
 const nomeGrupo = (e: EmpresaDP) => e.grupo_economico?.trim().toUpperCase() || SEM_GRUPO;
 
 const TEXTOS: Record<ModuloFolha, { titulo: string; descricao: string; icon: typeof Wallet }> = {
@@ -64,6 +68,8 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
   const [grupoAberto, setGrupoAberto] = useState<string | null>(null);
   const [empresaInicial, setEmpresaInicial] = useState<string | undefined>();
   const [responsavel, setResponsavel] = useState("todas");
+  const [ano, setAno] = useState("todos");
+  const [mes, setMes] = useState("todos");
   const { isAdmin, user } = useAuth();
   const empresas = useEmpresasDP();
   const { titulo, descricao, icon: Icon } = TEXTOS[modulo];
@@ -81,11 +87,18 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
     () => [...new Set((comps.data ?? []).map((c) => c.criado_por_email).filter((e): e is string => Boolean(e)))].sort(),
     [comps.data],
   );
+  const anos = useMemo(
+    () => [...new Set((comps.data ?? []).map((c) => anoDe(c.competencia)).filter(Boolean))].sort().reverse(),
+    [comps.data],
+  );
   const visiveis = useMemo(() => (comps.data ?? []).filter((c) =>
-    responsavel === "todas" ? true
+    (responsavel === "todas" ? true
       : responsavel === "minhas" ? c.criado_por === user?.id
         : responsavel === "sem" ? !c.criado_por
-          : c.criado_por_email === responsavel), [comps.data, responsavel, user?.id]);
+          : c.criado_por_email === responsavel)
+    && (ano === "todos" || anoDe(c.competencia) === ano)
+    && (mes === "todos" || mesDe(c.competencia) === mes)), [comps.data, responsavel, user?.id, ano, mes]);
+  const filtrandoPeriodo = ano !== "todos" || mes !== "todos";
 
   const grupos = useMemo(() => {
     const porEmpresa = new Map<string, Competencia[]>();
@@ -149,6 +162,23 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
             </SelectContent>
           </Select>
         )}
+        <Select value={ano} onValueChange={setAno}>
+          <SelectTrigger className="w-36" aria-label="Filtrar por ano"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="todos">Todos os anos</SelectItem>
+            {anos.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={mes} onValueChange={setMes}>
+          <SelectTrigger className="w-40" aria-label="Filtrar por mês"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="todos">Todos os meses</SelectItem>
+            {MESES.map((m, i) => <SelectItem key={m} value={String(i + 1).padStart(2, "0")}>{m}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {filtrandoPeriodo && (
+          <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => { setAno("todos"); setMes("todos"); }}>Limpar período</Button>
+        )}
       </div>
 
       {comps.isLoading || empresas.isLoading ? (
@@ -156,7 +186,9 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
       ) : comps.error ? (
         <p className="text-sm text-destructive">Não foi possível carregar. Verifique se a migração do Departamento Pessoal foi aplicada.</p>
       ) : grupos.length === 0 ? (
-        <Card><CardContent className="p-12 text-center text-sm text-muted-foreground">Nenhuma competência ainda. Clique em “Nova competência” para começar.</CardContent></Card>
+        <Card><CardContent className="p-12 text-center text-sm text-muted-foreground">
+          {filtrandoPeriodo || busca.trim() || responsavel !== "todas" ? "Nenhuma competência com esses filtros." : "Nenhuma competência ainda. Clique em “Nova competência” para começar."}
+        </CardContent></Card>
       ) : (
         <div className="space-y-3">
           {pastas.map(([grupo, itens]) => (
@@ -164,7 +196,7 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
               onCompetenciaGrupo={() => setGrupoAberto(grupo)}>
               <div className="grid gap-4 md:grid-cols-2">
                 {itens.map(({ empresa, comps: lista }) => (
-                  <EmpresaCard key={empresa.id} empresa={empresa} lista={lista} modulo={modulo} isAdmin={isAdmin}
+                  <EmpresaCard key={empresa.id} empresa={empresa} lista={lista} modulo={modulo} isAdmin={isAdmin} tudoAberto={filtrandoPeriodo}
                     onAbrir={(id) => navigate(`/dp/competencia/${id}`)}
                     onNova={() => { setEmpresaInicial(empresa.id); setNovaAberta(true); }}
                     onGrupo={() => editarGrupo(empresa)} />
@@ -220,12 +252,31 @@ function PastaGrupo({ nome, itens, semGrupo, aberta, onCompetenciaGrupo, childre
   );
 }
 
-function EmpresaCard({ empresa, lista, modulo, isAdmin, onAbrir, onNova, onGrupo }: {
-  empresa: EmpresaDP; lista: Competencia[]; modulo: ModuloFolha; isAdmin: boolean;
+function EmpresaCard({ empresa, lista, modulo, isAdmin, tudoAberto, onAbrir, onNova, onGrupo }: {
+  empresa: EmpresaDP; lista: Competencia[]; modulo: ModuloFolha; isAdmin: boolean; tudoAberto: boolean;
   onAbrir: (id: string) => void; onNova: () => void; onGrupo: () => void;
 }) {
-  const [todas, setTodas] = useState(false);
-  const visiveis = todas ? lista : lista.slice(0, 8);
+  /** Ano → meses (mais recente primeiro) → setores. A lista já vem ordenada. */
+  const porAno = useMemo(() => {
+    const anos: { ano: string; meses: { comp: string; itens: Competencia[] }[] }[] = [];
+    for (const c of lista) {
+      const a = anoDe(c.competencia) || "—";
+      let grupoAno = anos.find((x) => x.ano === a);
+      if (!grupoAno) { grupoAno = { ano: a, meses: [] }; anos.push(grupoAno); }
+      let grupoMes = grupoAno.meses.find((m) => m.comp === c.competencia);
+      if (!grupoMes) { grupoMes = { comp: c.competencia, itens: [] }; grupoAno.meses.push(grupoMes); }
+      grupoMes.itens.push(c);
+    }
+    return anos;
+  }, [lista]);
+  // Só o mês mais recente começa aberto; com filtro de período, tudo aberto.
+  const [abertos, setAbertos] = useState<Set<string>>(() => new Set(lista[0] ? [lista[0].competencia] : []));
+  const alternar = (comp: string) => setAbertos((s) => {
+    const n = new Set(s);
+    if (n.has(comp)) n.delete(comp); else n.add(comp);
+    return n;
+  });
+  const variosAnos = porAno.length > 1;
   return (
     <Card>
       <CardContent className="p-5">
@@ -244,25 +295,53 @@ function EmpresaCard({ empresa, lista, modulo, isAdmin, onAbrir, onNova, onGrupo
           </div>
           <Button size="sm" variant="outline" onClick={onNova}><Plus className="mr-1 h-3.5 w-3.5" />Competência</Button>
         </div>
-        <div className="mt-4 space-y-1.5">
-          {visiveis.map((c) => (
-            <button key={c.id} type="button" onClick={() => onAbrir(c.id)}
-              className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-sm transition hover:border-primary">
-              <span className="min-w-0 text-left">
-                <span className="font-medium">{rotulo(c)}</span>
-                {isAdmin && c.criado_por_email && <span className="block truncate text-xs text-muted-foreground">{c.criado_por_email}</span>}
-              </span>
-              <span className="flex items-center gap-2">
-                {modulo === "variaveis" && <Badge variant="outline" className={STATUS_FOLHA[c.status]?.cls}>{STATUS_FOLHA[c.status]?.label ?? c.status}</Badge>}
-                <ChevronRight className="h-4 w-4 text-muted-foreground" />
-              </span>
-            </button>
+        <div className="mt-4 space-y-3">
+          {porAno.map(({ ano: a, meses }) => (
+            <div key={a} className="space-y-1.5">
+              {variosAnos && <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{a}</p>}
+              {meses.map(({ comp, itens }) => {
+                const aberto = tudoAberto || abertos.has(comp);
+                const aguardando = itens.filter((c) => c.status === "enviado" || c.status === "reaberto").length;
+                const preenchidos = itens.filter((c) => c.status === "preenchido").length;
+                return (
+                  <div key={comp} className="rounded-md border">
+                    <button type="button" onClick={() => alternar(comp)}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-muted/50">
+                      <span className="flex items-center gap-2 font-medium">
+                        <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${aberto ? "" : "-rotate-90"}`} />
+                        {nomeMes(comp)}
+                        <span className="text-xs font-normal text-muted-foreground">{itens.length} setor(es)</span>
+                      </span>
+                      {modulo === "variaveis" && (
+                        <span className="text-xs">
+                          {preenchidos > 0 && <span className="text-emerald-700">{preenchidos} preenchido(s)</span>}
+                          {preenchidos > 0 && aguardando > 0 && <span className="text-muted-foreground"> · </span>}
+                          {aguardando > 0 && <span className="text-blue-700">{aguardando} aguardando</span>}
+                        </span>
+                      )}
+                    </button>
+                    {aberto && (
+                      <div className="space-y-1.5 border-t p-2">
+                        {itens.map((c) => (
+                          <button key={c.id} type="button" onClick={() => onAbrir(c.id)}
+                            className="flex w-full items-center justify-between rounded-md border px-3 py-2 text-sm transition hover:border-primary">
+                            <span className="min-w-0 text-left">
+                              <span className="font-medium">{c.departamento || "Geral (sem setor)"}</span>
+                              {isAdmin && c.criado_por_email && <span className="block truncate text-xs text-muted-foreground">{c.criado_por_email}</span>}
+                            </span>
+                            <span className="flex items-center gap-2">
+                              {modulo === "variaveis" && <Badge variant="outline" className={STATUS_FOLHA[c.status]?.cls}>{STATUS_FOLHA[c.status]?.label ?? c.status}</Badge>}
+                              <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ))}
-          {lista.length > 8 && (
-            <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => setTodas((t) => !t)}>
-              {todas ? "Mostrar só as mais recentes" : `Ver histórico completo (+${lista.length - 8})`}
-            </Button>
-          )}
         </div>
       </CardContent>
     </Card>
