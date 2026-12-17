@@ -5,7 +5,7 @@
 //  • Manda ao cliente o comprovante do envio
 // Idempotente: cada aviso só sai uma vez por confirmação (o reenvio força).
 // Falhas ficam registradas em dp_folha_competencias.aviso_erro.
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
 const SUPERVISAO = (Deno.env.get("FOLHA_AVISO_EMAIL") ?? "antonio@diretriz.cnt.br")
