@@ -102,19 +102,20 @@ Deno.serve(async (req) => {
   if (!equipeFeito) {
     const responsavel = c.criado_por_email || c.enviado_por_email;
     const destinos = [...new Set([responsavel, ...SUPERVISAO].filter((e): e is string => Boolean(e)).map((e) => e.toLowerCase()))];
-    const html = moldura("Variáveis da folha preenchidas", `
-      <p style="color:#374151">O cliente confirmou o preenchimento:</p>
+    const html = moldura("Informação validada pelo cliente", `
+      <p style="color:#374151">O gestor da empresa informou e confirmou as variáveis da folha. Já está tudo pronto na plataforma:</p>
       <table style="font-size:14px;color:#111827;border-collapse:collapse">
         ${linha("Empresa", `<b>${esc(empresa)}${esc(setor)}</b>`)}
         ${linha("Competência", `<b>${esc(c.competencia)}</b>`)}
         ${linha("Confirmado em", esc(quando))}
+        ${c.cliente_email ? linha("Confirmado por", esc(c.cliente_email)) : ""}
         ${linha("Lançamentos", resumo)}
-        ${responsavel ? linha("Responsável", esc(responsavel)) : ""}
+        ${responsavel ? linha("Responsável pela criação", esc(responsavel)) : ""}
       </table>
       <div style="text-align:center;margin:28px 0 8px">
         <a href="${APP_URL}/dp/competencia/${c.id}" style="background:#10143d;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold">Abrir competência</a>
       </div>`);
-    const err = await enviar(destinos, `[Diretriz] Variáveis preenchidas — ${empresa}${setor} (${c.competencia})`, html);
+    const err = await enviar(destinos, `[Diretriz] Informação validada — variáveis de ${empresa}${setor} (${c.competencia})`, html);
     if (err) erros.push(`Equipe: ${err}`);
     else { resultado.equipe = destinos; await supabase.from("dp_folha_competencias").update({ aviso_preenchido_em: agora }).eq("id", c.id); }
   }

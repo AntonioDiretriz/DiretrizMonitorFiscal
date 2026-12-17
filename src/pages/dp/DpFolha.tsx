@@ -387,7 +387,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   empresas: EmpresaDP[]; competencias: Competencia[]; onCriada: (id: string) => void;
 }) {
   const qc = useQueryClient();
-  const { ownerUserId } = useAuth();
+  const { ownerUserId, user } = useAuth();
   const [empresaId, setEmpresaId] = useState("");
   const [filtro, setFiltro] = useState("");
   const [comp, setComp] = useState("");
@@ -436,7 +436,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
     if (!empresaId) { toast.error("Selecione a empresa."); return; }
     if (!competenciaValida(comp)) { toast.error("Competência inválida. Use MM/AAAA."); return; }
     if ((origem === "excel" || origem === "relacao") && !arquivo) { toast.error("Selecione o arquivo."); return; }
-    if (listaEmails(emailAtual).invalidos.length) { toast.error("E-mail do responsável inválido", { description: listaEmails(emailAtual).invalidos.join(", ") }); return; }
+    if (listaEmails(emailAtual).invalidos.length) { toast.error("E-mail do gestor inválido", { description: listaEmails(emailAtual).invalidos.join(", ") }); return; }
     setSalvando(true);
     try {
       // Lê o arquivo ANTES de criar a competência: se não der para ler, nada é criado
@@ -502,7 +502,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
       // E-mail do responsável no cliente (só grava se mudou)
       if (emailAtual.trim() !== (contato.data?.emails ?? "")) {
         const erroEmail = await salvarContato({ empresa_id: empresaId, modulo, departamento: setorNorm }, ownerUserId, emailAtual);
-        if (erroEmail) toast.error("Competência criada, mas o e-mail do responsável não foi salvo", { description: erroEmail });
+        if (erroEmail) toast.error("Competência criada, mas o e-mail do gestor não foi salvo", { description: erroEmail });
         qc.invalidateQueries({ queryKey: ["dp-contato"] });
       }
       qc.invalidateQueries({ queryKey: ["dp-competencias", modulo] });
@@ -570,12 +570,21 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
             </div>
           )}
           <div className="space-y-1.5 rounded-md border border-primary/30 bg-primary/5 p-3">
-            <Label htmlFor="nova-email">E-mail do gestor / responsável no cliente</Label>
+            <Label htmlFor="nova-email">E-mail do gestor da empresa</Label>
             <Input id="nova-email" type="text" inputMode="email" placeholder="gestor@empresa.com.br" value={emailAtual}
               disabled={!empresaId || contato.isLoading} onChange={(e) => setEmail(e.target.value)} />
             <p className="text-xs text-muted-foreground">
-              Recebe o Excel automaticamente sempre que o DP gerar a planilha{setorNorm ? ` do setor ${setorNorm}` : ""}. Vale para todas as competências desta empresa. Separe vários com vírgula.
+              {modulo === "vr"
+                ? "Recebe a planilha de VR em anexo quando o DP clicar em “Enviar ao cliente”."
+                : "Recebe o link “Clique aqui para informar” quando o DP clicar em “Enviar ao cliente”, preenche e confirma."}
+              {" "}Vale para todas as competências desta empresa{setorNorm ? ` (setor ${setorNorm})` : ""}. Separe vários com vírgula.
             </p>
+          </div>
+          <div className="rounded-md border p-3 text-sm">
+            <p><span className="text-muted-foreground">Responsável pela criação:</span> <b>{user?.email ?? "—"}</b></p>
+            {modulo === "variaveis" && (
+              <p className="text-xs text-muted-foreground">Recebe o e-mail de que a informação foi validada quando o gestor confirmar.</p>
+            )}
           </div>
           <Button className="w-full" onClick={criar} disabled={salvando}>
             {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Criar competência

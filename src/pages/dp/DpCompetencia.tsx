@@ -144,7 +144,7 @@ export default function DpCompetencia() {
     const erro = await salvarContato(comp, ownerUserId, emailCampo);
     setSalvandoEmail(false);
     if (erro) { toast.error("E-mail não salvo", { description: erro }); return; }
-    toast.success(listaEmails(emailCampo).validos.length ? "E-mail do responsável salvo." : "E-mail do responsável removido.");
+    toast.success(listaEmails(emailCampo).validos.length ? "E-mail do gestor salvo." : "E-mail do gestor removido.");
     setEmailRascunho(null);
     qc.invalidateQueries({ queryKey: ["dp-contato"] });
   };
@@ -177,19 +177,21 @@ export default function DpCompetencia() {
   /** Só baixa a planilha. */
   const baixarExcel = () => { planilha(true); };
 
-  /** Manda a planilha ao responsável do cliente, depois de confirmar o destinatário. */
+  /** Variáveis: manda o link "Clique aqui para informar" ao gestor. VR: manda a planilha em anexo. */
   const enviarAoCliente = async () => {
     const destino = contato.data?.emails;
-    if (!destino) { toast.error("Cadastre e salve o e-mail do responsável no quadro abaixo antes de enviar."); return; }
+    if (!destino) { toast.error("Cadastre e salve o e-mail do gestor da empresa no quadro abaixo antes de enviar."); return; }
     if (emailCampo.trim() !== emailCadastrado) { toast.error("Salve o e-mail alterado antes de enviar."); return; }
     if (!funcionarios.length) { toast.error("A planilha está sem funcionários."); return; }
-    const reenvio = comp.relatorio_enviado_em ? `\n\nJá foi enviada em ${new Date(comp.relatorio_enviado_em).toLocaleString("pt-BR")}. Enviar de novo?` : "";
-    if (!window.confirm(`Enviar a planilha de ${comp.competencia} para ${destino}?${reenvio}`)) return;
-    const arquivo = planilha(false);
+    if (!vr && comp.status === "preenchido") { toast.error("O cliente já confirmou esta competência. Clique em “Reabrir para o cliente” antes de enviar de novo."); return; }
+    const reenvio = comp.relatorio_enviado_em ? `\n\nJá foi enviado em ${new Date(comp.relatorio_enviado_em).toLocaleString("pt-BR")}. Enviar de novo?` : "";
+    const oque = vr ? "a planilha de VR" : "o link para informar as variáveis";
+    if (!window.confirm(`Enviar ${oque} de ${comp.competencia} para ${destino}?${reenvio}`)) return;
+    const arquivo = vr ? planilha(false) : null; // Variáveis vai como link, sem anexo
     setEnviandoRelatorio(true);
     try {
       const { data: r, error } = await supabase.functions.invoke("enviar-relatorio-folha", {
-        body: { competencia_id: id, arquivo_base64: arquivo.base64, nome_arquivo: arquivo.nome },
+        body: arquivo ? { competencia_id: id, arquivo_base64: arquivo.base64, nome_arquivo: arquivo.nome } : { competencia_id: id },
       });
       let msg = (r as { erro?: string } | null)?.erro;
       if (error && !msg) {
@@ -197,8 +199,11 @@ export default function DpCompetencia() {
         msg = msg ?? (/not found|404/i.test(error.message) ? "A função enviar-relatorio-folha não está publicada." : error.message);
       }
       const enviados = (r as { enviados?: string[] } | null)?.enviados ?? [];
-      if (msg) toast.error("Planilha gerada, mas o e-mail não foi enviado", { description: msg });
-      else if (enviados.length) toast.success("Planilha enviada ao cliente", { description: enviados.join(", ") });
+      if (msg) toast.error("O e-mail não foi enviado", { description: msg });
+      else if (enviados.length) {
+        toast.success(vr ? "Planilha enviada ao cliente" : "Link enviado ao gestor da empresa", { description: enviados.join(", ") });
+        qc.invalidateQueries({ queryKey: ["dp-competencias"] });
+      }
       else toast.error("Nenhum e-mail válido cadastrado para esta empresa e setor.");
     } finally {
       setEnviandoRelatorio(false);
@@ -239,10 +244,10 @@ export default function DpCompetencia() {
             <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={editarSetor}>{comp.departamento || "nenhum"}</button>
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Responsável:</span>
+            <span>Responsável pela criação:</span>
             {isAdmin && equipe.data ? (
               <Select value={comp.criado_por ?? ""} onValueChange={trocarResponsavel}>
-                <SelectTrigger className="h-7 w-64 text-xs" aria-label="Responsável pela competência"><SelectValue placeholder="Sem responsável" /></SelectTrigger>
+                <SelectTrigger className="h-7 w-72 text-xs" aria-label="Responsável pela criação"><SelectValue placeholder="Sem responsável" /></SelectTrigger>
                 <SelectContent>
                   {equipe.data.map((m) => <SelectItem key={m.user_id} value={m.user_id}>{m.nome}{m.email ? ` · ${m.email}` : ""}</SelectItem>)}
                 </SelectContent>
@@ -250,6 +255,7 @@ export default function DpCompetencia() {
             ) : (
               <b className="text-foreground">{comp.criado_por_email || "—"}</b>
             )}
+            {!vr && <span>(recebe o e-mail quando o gestor confirmar)</span>}
           </div>
           {!vr && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -290,7 +296,7 @@ export default function DpCompetencia() {
           )}
           <Button variant="outline" onClick={baixarExcel}><Download className="mr-2 h-4 w-4" />Excel</Button>
           <Button onClick={enviarAoCliente} disabled={enviandoRelatorio}
-            title={contato.data?.emails ? `Envia a planilha para ${contato.data.emails}` : "Cadastre o e-mail do responsável abaixo"}>
+            title={contato.data?.emails ? `Envia ${vr ? "a planilha" : "o link para informar"} para ${contato.data.emails}` : "Cadastre o e-mail do gestor da empresa abaixo"}>
             {enviandoRelatorio ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}Enviar ao cliente
           </Button>
           <Button variant="outline" onClick={exportarTxt}><Download className="mr-2 h-4 w-4" />TXT Domínio</Button>
@@ -307,7 +313,7 @@ export default function DpCompetencia() {
 
       <Card className="border-primary/30 bg-primary/5">
         <CardContent className="space-y-2 p-4">
-          <h2 className="flex items-center gap-2 text-sm font-semibold"><Mail className="h-4 w-4 text-primary" />E-mail do gestor / responsável no cliente</h2>
+          <h2 className="flex items-center gap-2 text-sm font-semibold"><Mail className="h-4 w-4 text-primary" />E-mail do gestor da empresa</h2>
           <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); salvarEmail(); }}>
             <Input className="h-9 max-w-md flex-1 bg-background" type="text" inputMode="email" placeholder="gestor@empresa.com.br"
               value={emailCampo} disabled={contato.isLoading} onChange={(e) => setEmailRascunho(e.target.value)} />
@@ -316,8 +322,13 @@ export default function DpCompetencia() {
             </Button>
           </form>
           <p className="text-xs text-muted-foreground">
-            O botão <b>Enviar ao cliente</b> manda a planilha em anexo para este e-mail (o <b>Excel</b> só baixa). Vale para todas as competências de {empresa.razao_social}
-            {comp.departamento ? ` (setor ${comp.departamento})` : ""}. Separe vários com vírgula.
+            {vr ? (
+              <>O botão <b>Enviar ao cliente</b> manda a planilha em anexo para este e-mail (o <b>Excel</b> só baixa).</>
+            ) : (
+              <>O botão <b>Enviar ao cliente</b> manda para este e-mail o link <b>“Clique aqui para informar”</b>. O gestor preenche e confirma, e{" "}
+                <b>{comp.criado_por_email || "o responsável pela criação"}</b> recebe o e-mail de que a informação foi validada. O <b>Excel</b> só baixa a planilha.</>
+            )}{" "}
+            Vale para todas as competências de {empresa.razao_social}{comp.departamento ? ` (setor ${comp.departamento})` : ""}. Separe vários com vírgula.
           </p>
           {comp.relatorio_enviado_em && (
             <p className="text-xs text-emerald-700">
