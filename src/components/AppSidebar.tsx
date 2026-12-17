@@ -4,7 +4,7 @@ import {
   Users, KeyRound, MailOpen, ChevronRight, Stethoscope,
   Banknote, CreditCard, ListChecks, Package, UserCheck, ClipboardList,
   CalendarDays, BarChart2, User, BookOpen, Bot, TrendingUp, FileBarChart,
-  ScanSearch, Receipt, Briefcase, UserPlus, Wallet, Ticket, Calculator, FileSearch, AlarmClock, ShieldCheck,
+  ScanSearch, Receipt, Briefcase, HandCoins, UserPlus, Wallet, Ticket, Calculator, FileSearch, AlarmClock, ShieldCheck,
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
@@ -73,6 +73,7 @@ export function AppSidebar() {
     { title: "Visão Geral",      url: "/financeiro",       icon: Banknote, moduleId: "financeiro:visao" },
     { title: "Finance Insight",  url: "/finance-insight",  icon: TrendingUp, moduleId: "financeiro:insight" },
     { title: "Contas a Pagar",   url: "/contas-pagar",     icon: CreditCard, moduleId: "financeiro:contas-pagar" },
+    { title: "Contas a Receber", url: "/contas-receber",   icon: HandCoins, moduleId: "financeiro:contas-receber" },
     { title: "Obrigações",       url: "/obrigacoes",       icon: ListChecks, moduleId: "financeiro:obrigacoes" },
   ].filter(item => temModulo(item.moduleId));
 

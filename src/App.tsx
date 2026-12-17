@@ -18,6 +18,7 @@ import Usuarios from "./pages/Usuarios";
 import CaixasPostais from "./pages/CaixasPostais";
 import Financeiro from "./pages/Financeiro";
 import ContasPagar from "./pages/ContasPagar";
+import ContasReceber from "./pages/ContasReceber";
 import PlanoContas from "./pages/PlanoContas";
 import Conciliacao from "./pages/Conciliacao";
 import RegrasConciliacao from "./pages/RegrasConciliacao";
@@ -100,6 +101,7 @@ const App = () => (
               <Route path="/caixas-postais" element={<CaixasPostais />} />
               <Route path="/financeiro" element={<Financeiro />} />
               <Route path="/contas-pagar" element={<ContasPagar />} />
+              <Route path="/contas-receber" element={<ModuloGuard modulo="financeiro:contas-receber"><ContasReceber /></ModuloGuard>} />
               <Route path="/plano-contas" element={<PlanoContas />} />
               <Route path="/conciliacao" element={<Conciliacao />} />
               <Route path="/regras-conciliacao" element={<RegrasConciliacao />} />

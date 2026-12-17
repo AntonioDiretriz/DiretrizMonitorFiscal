@@ -63,6 +63,7 @@ export const MODULES: { id: ModuleId; label: string; url: string; icon: LucideIc
       { id: "financeiro:visao", label: "Visão Geral" },
       { id: "financeiro:insight", label: "Finance Insight" },
       { id: "financeiro:contas-pagar", label: "Contas a Pagar" },
+      { id: "financeiro:contas-receber", label: "Contas a Receber" },
       { id: "financeiro:obrigacoes", label: "Obrigações" }
     ]
   },
