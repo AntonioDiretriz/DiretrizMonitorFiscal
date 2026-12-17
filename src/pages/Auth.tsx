@@ -113,7 +113,7 @@ export default function Auth() {
           <Card className="w-full max-w-md border-0 shadow-none">
             <CardHeader className="text-center">
               <div className="flex justify-center mb-4 lg:hidden">
-                <img src="/logo-nova.png" alt="Diretriz Monitor Fiscal" className="h-14 w-auto object-contain" />
+                <img src="/logo-nova.png" alt="Diretriz Soluções Contábeis" className="h-14 w-auto object-contain" />
               </div>
               <CardTitle className="text-2xl font-semibold">Criar sua senha</CardTitle>
               <CardDescription>Escolha a senha que você vai usar para entrar no sistema</CardDescription>
@@ -178,7 +178,7 @@ export default function Auth() {
       <Card className="w-full max-w-md border-0 shadow-none lg:shadow-none">
         <CardHeader className="text-center">
           <div className="flex justify-center mb-4 lg:hidden">
-            <img src="/logo-nova.png" alt="Diretriz Monitor Fiscal" className="h-14 w-auto object-contain" />
+            <img src="/logo-nova.png" alt="Diretriz Soluções Contábeis" className="h-14 w-auto object-contain" />
           </div>
           <CardTitle className="text-2xl font-semibold">
             {isResetting ? "Recuperar Senha" : isLogin ? "Bem-vindo" : "Criar Conta"}

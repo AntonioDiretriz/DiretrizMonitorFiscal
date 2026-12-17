@@ -187,7 +187,7 @@ export default function Certidoes() {
     doc.line(14, y + 4, 196, y + 4);
     doc.setFontSize(8);
     doc.setTextColor(150);
-    doc.text("Monitor Fiscal — Diretriz Contabilidade", 105, y + 10, { align: "center" });
+    doc.text("Diretriz Soluções Contábeis", 105, y + 10, { align: "center" });
 
     doc.save(`certidao_${cert.tipo}_${cert.empresas?.razao_social || "empresa"}_${format(new Date(), "yyyyMMdd")}.pdf`);
   };
@@ -212,7 +212,7 @@ export default function Certidoes() {
       </style></head>
       <body>
         <h1>CERTIDÃO NEGATIVA — FICHA TÉCNICA</h1>
-        <div class="subtitle">Gerado em ${format(new Date(), "dd/MM/yyyy 'às' HH:mm")} — Monitor Fiscal</div>
+        <div class="subtitle">Gerado em ${format(new Date(), "dd/MM/yyyy 'às' HH:mm")} — Diretriz Soluções Contábeis</div>
         <table>
           <tr><td>Empresa</td><td>${cert.empresas?.razao_social || "—"}</td></tr>
           <tr><td>CNPJ</td><td>${cnpjFormatado}</td></tr>
@@ -223,7 +223,7 @@ export default function Certidoes() {
           <tr><td>Dias Restantes</td><td>${dias !== null ? (dias <= 0 ? "VENCIDA" : `${dias} dias`) : "—"}</td></tr>
           <tr><td>Observação</td><td>${cert.observacao || "—"}</td></tr>
         </table>
-        <div class="footer">Monitor Fiscal — Diretriz Contabilidade</div>
+        <div class="footer">Diretriz Soluções Contábeis</div>
       </body></html>`;
 
     const win = window.open("", "_blank");

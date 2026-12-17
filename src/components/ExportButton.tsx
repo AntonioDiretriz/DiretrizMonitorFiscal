@@ -139,7 +139,7 @@ function exportPDF<T>(data: T[], columns: ExportColumn<T>[], filename: string, t
     doc.setPage(i);
     doc.setFontSize(7);
     doc.setTextColor(160, 160, 170);
-    doc.text(`Diretriz Monitor Fiscal`, margin, pageH - 5);
+    doc.text(`Diretriz Soluções Contábeis`, margin, pageH - 5);
     doc.text(`Página ${i} / ${pageCount}`, pageW - margin, pageH - 5, { align: "right" });
   }
 

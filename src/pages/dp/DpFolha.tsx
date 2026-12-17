@@ -269,27 +269,54 @@ function EmpresaCard({ empresa, lista, modulo, isAdmin, onAbrir, onNova, onGrupo
   );
 }
 
-/** Cria a competência do mês para todas as empresas (e setores) do grupo, copiando a anterior de cada uma. */
+/**
+ * Cria a competência do mês para as empresas do grupo, copiando a anterior de cada uma
+ * (funcionários e rubricas do mesmo setor). O e-mail do gestor é o cadastrado por
+ * empresa + setor, então vale automaticamente para o mês novo.
+ * Com um setor informado (ex.: NOVOS), lista só esse setor em cada empresa do grupo.
+ */
 function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: {
   grupo: string | null; onClose: () => void; modulo: ModuloFolha; empresas: EmpresaDP[]; competencias: Competencia[];
 }) {
   const qc = useQueryClient();
   const { ownerUserId } = useAuth();
   const [comp, setComp] = useState("");
+  const [setorFiltro, setSetorFiltro] = useState("");
+  const [emailNovo, setEmailNovo] = useState("");
   const [marcados, setMarcados] = useState<Set<string>>(new Set());
   const [salvando, setSalvando] = useState(false);
+  const setor = setorFiltro.trim().toUpperCase();
 
-  // Uma linha por empresa + setor já usado (ou sem setor, se a empresa nunca teve)
+  const doGrupo = useMemo(() => competencias.filter((c) => empresas.some((e) => e.id === c.empresa_id)), [competencias, empresas]);
+  const setoresDoGrupo = useMemo(() => [...new Set(doGrupo.map((c) => c.departamento).filter(Boolean))].sort(), [doGrupo]);
+
+  // Sem setor: uma linha por empresa + setor já usado. Com setor: uma linha por empresa, naquele setor.
   const alvos = useMemo(() => empresas.flatMap((e) => {
     const daEmpresa = competencias.filter((c) => c.empresa_id === e.id);
-    const setores = [...new Set(daEmpresa.map((c) => c.departamento))];
-    return (setores.length ? setores : [""]).map((setor) => ({
-      chave: `${e.id}|${setor}`, empresa: e, setor,
-      ultima: daEmpresa.filter((c) => c.departamento === setor).sort(ordenar)[0] as Competencia | undefined,
+    const setores = setor ? [setor] : [...new Set(daEmpresa.map((c) => c.departamento))];
+    return (setores.length ? setores : [""]).map((st) => ({
+      chave: `${e.id}|${st}`, empresa: e, setor: st,
+      ultima: daEmpresa.filter((c) => c.departamento === st).sort(ordenar)[0] as Competencia | undefined,
     }));
-  }).sort((a, b) => a.empresa.razao_social.localeCompare(b.empresa.razao_social) || a.setor.localeCompare(b.setor)), [empresas, competencias]);
+  }).sort((a, b) => a.empresa.razao_social.localeCompare(b.empresa.razao_social) || a.setor.localeCompare(b.setor)), [empresas, competencias, setor]);
   const existe = (a: (typeof alvos)[number], mes: string) =>
     competencias.some((c) => c.empresa_id === a.empresa.id && c.departamento === a.setor && c.competencia === mes);
+  /** Marca as que ainda não têm o mês; com setor informado, só as que já usavam esse setor. */
+  const sugerirMarcados = (lista: typeof alvos, mes: string) =>
+    new Set(lista.filter((a) => !existe(a, mes) && (!setor || a.ultima || lista.every((x) => !x.ultima))).map((a) => a.chave));
+
+  // E-mails do gestor já cadastrados (empresa + setor)
+  const contatos = useQuery({
+    queryKey: ["dp-contatos-grupo", modulo, empresas.map((e) => e.id).join(",")],
+    enabled: !!grupo && empresas.length > 0,
+    queryFn: async () => {
+      const { data, error } = await db.from("dp_folha_contatos").select("empresa_id, departamento, emails")
+        .eq("modulo", modulo).in("empresa_id", empresas.map((e) => e.id));
+      if (error) throw error;
+      return new Map(((data ?? []) as { empresa_id: string; departamento: string; emails: string }[]).map((c) => [`${c.empresa_id}|${c.departamento}`, c.emails]));
+    },
+  });
+  const emailDe = (chave: string) => contatos.data?.get(chave) ?? "";
 
   const abrir = (o: boolean) => {
     if (!o) { onClose(); return; }
@@ -301,14 +328,26 @@ function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: 
     const mes = proximaCompetencia(maisRecente?.competencia);
     setGrupoIniciado(grupo);
     setComp(mes);
-    setMarcados(new Set(alvos.filter((a) => !existe(a, mes)).map((a) => a.chave)));
+    setSetorFiltro("");
+    setEmailNovo("");
+    setMarcados(sugerirMarcados(alvos, mes));
   }
   if (!grupo && grupoIniciado) setGrupoIniciado(null);
 
+  // Trocou o setor: refaz a lista e as marcações
+  const [setorIniciado, setSetorIniciado] = useState("");
+  if (grupo && setorIniciado !== setor) {
+    setSetorIniciado(setor);
+    if (competenciaValida(comp)) setMarcados(sugerirMarcados(alvos, comp));
+  }
+
+  const escolhidos = alvos.filter((a) => marcados.has(a.chave) && !existe(a, comp));
+  const semEmail = escolhidos.filter((a) => !emailDe(a.chave));
+
   async function criar() {
     if (!competenciaValida(comp)) { toast.error("Competência inválida. Use MM/AAAA."); return; }
-    const escolhidos = alvos.filter((a) => marcados.has(a.chave) && !existe(a, comp));
     if (!escolhidos.length) { toast.error("Nenhuma empresa marcada (ou todas já têm essa competência)."); return; }
+    if (emailNovo.trim() && listaEmails(emailNovo).invalidos.length) { toast.error("E-mail do gestor inválido", { description: listaEmails(emailNovo).invalidos.join(", ") }); return; }
     setSalvando(true);
     let criadas = 0;
     const falhas: string[] = [];
@@ -327,11 +366,18 @@ function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: 
         } else if (modulo === "vr") {
           await db.from("dp_folha_rubricas").insert({ competencia_id: c.id, nome: "VALE REFEIÇÃO", codigo: "0253", posicao: 0 });
         }
+        // Empresa/setor ainda sem e-mail do gestor: usa o informado aqui
+        if (emailNovo.trim() && !emailDe(a.chave)) {
+          const erro = await salvarContato({ empresa_id: a.empresa.id, modulo, departamento: a.setor }, ownerUserId, emailNovo);
+          if (erro) falhas.push(`${a.empresa.razao_social}: e-mail não salvo (${erro})`);
+        }
         criadas++;
       }
-      if (falhas.length) toast.error(`${falhas.length} não criada(s)`, { description: falhas.slice(0, 3).join(" · ") });
-      if (criadas) toast.success(`${criadas} competência(s) ${comp} criada(s) no grupo ${grupo}`);
+      if (falhas.length) toast.error(`${falhas.length} problema(s)`, { description: falhas.slice(0, 3).join(" · ") });
+      if (criadas) toast.success(`${criadas} competência(s) ${comp}${setor ? ` · ${setor}` : ""} criada(s) no grupo ${grupo}`);
       qc.invalidateQueries({ queryKey: ["dp-competencias", modulo] });
+      qc.invalidateQueries({ queryKey: ["dp-contato"] });
+      qc.invalidateQueries({ queryKey: ["dp-contatos-grupo"] });
       if (!falhas.length) onClose();
     } finally {
       setSalvando(false);
@@ -340,39 +386,61 @@ function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: 
 
   return (
     <Dialog open={!!grupo} onOpenChange={abrir}>
-      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader><DialogTitle>Competência do grupo {grupo}</DialogTitle></DialogHeader>
         <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label>Competência (MM/AAAA)</Label>
-            <Input value={comp} onChange={(e) => {
-              const mes = e.target.value;
-              setComp(mes);
-              if (competenciaValida(mes)) setMarcados(new Set(alvos.filter((a) => !existe(a, mes)).map((a) => a.chave)));
-            }} placeholder="12/2026" />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Competência (MM/AAAA)</Label>
+              <Input value={comp} onChange={(e) => {
+                const mes = e.target.value;
+                setComp(mes);
+                if (competenciaValida(mes)) setMarcados(sugerirMarcados(alvos, mes));
+              }} placeholder="01/2027" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grupo-setor">Setor <span className="font-normal text-muted-foreground">(opcional)</span></Label>
+              <Input id="grupo-setor" list="setores-grupo" value={setorFiltro} placeholder="Ex.: NOVOS — vazio = todos"
+                onChange={(e) => setSetorFiltro(e.target.value)} />
+              <datalist id="setores-grupo">{setoresDoGrupo.map((st) => <option key={st} value={st} />)}</datalist>
+            </div>
           </div>
           <div className="space-y-1">
-            <p className="text-sm font-medium">Empresas do grupo</p>
-            <p className="text-xs text-muted-foreground">Cada uma é criada copiando funcionários e rubricas da sua competência anterior (mesmo setor).</p>
-            <div className="mt-2 max-h-72 overflow-y-auto rounded-md border">
+            <p className="text-sm font-medium">Empresas do grupo{setor ? ` · setor ${setor}` : ""}</p>
+            <p className="text-xs text-muted-foreground">
+              Cada uma é criada copiando funcionários e rubricas da competência anterior do mesmo setor. O e-mail do gestor já cadastrado
+              continua valendo; depois é só incluir os funcionários novos.
+            </p>
+            <div className="mt-2 max-h-80 overflow-y-auto rounded-md border">
               {alvos.map((a) => {
                 const ja = competenciaValida(comp) && existe(a, comp);
+                const email = emailDe(a.chave);
                 return (
                   <label key={a.chave} className={`flex items-center gap-3 border-b px-3 py-2 text-sm last:border-b-0 ${ja ? "opacity-60" : "cursor-pointer hover:bg-muted/50"}`}>
                     <Checkbox disabled={ja} checked={!ja && marcados.has(a.chave)} onCheckedChange={() => setMarcados((m) => {
-                      const s = new Set(m); if (s.has(a.chave)) s.delete(a.chave); else s.add(a.chave); return s;
+                      const st = new Set(m); if (st.has(a.chave)) st.delete(a.chave); else st.add(a.chave); return st;
                     })} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{a.empresa.razao_social}{a.setor ? ` · ${a.setor}` : ""}</span>
-                      <span className="text-xs text-muted-foreground">{ja ? "já existe" : a.ultima ? `copia de ${a.ultima.competencia}` : "planilha em branco"}</span>
+                      <span className="text-xs text-muted-foreground">{ja ? "já existe" : a.ultima ? `copia de ${a.ultima.competencia}` : "planilha em branco (setor novo)"}</span>
+                    </span>
+                    <span className={`max-w-[45%] truncate text-xs ${email ? "text-emerald-700" : "text-amber-700"}`} title={email || undefined}>
+                      {contatos.isLoading ? "…" : email ? email : "sem e-mail do gestor"}
                     </span>
                   </label>
                 );
               })}
             </div>
           </div>
+          {semEmail.length > 0 && (
+            <div className="space-y-1.5 rounded-md border border-amber-300 bg-amber-50 p-3">
+              <Label htmlFor="grupo-email">E-mail do gestor da empresa para as {semEmail.length} marcada(s) sem e-mail <span className="font-normal text-muted-foreground">(opcional)</span></Label>
+              <Input id="grupo-email" type="text" inputMode="email" placeholder="gestor@empresa.com.br" value={emailNovo} onChange={(e) => setEmailNovo(e.target.value)} />
+              <p className="text-xs text-muted-foreground">Fica salvo para as próximas competências dessas empresas e setor.</p>
+            </div>
+          )}
           <Button className="w-full" onClick={criar} disabled={salvando}>
-            {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Criar {[...marcados].filter((k) => alvos.some((a) => a.chave === k && !existe(a, comp))).length} competência(s)
+            {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Criar {escolhidos.length} competência(s)
           </Button>
         </div>
       </DialogContent>
