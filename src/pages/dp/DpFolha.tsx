@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -568,14 +568,18 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
     setOrigem(ult ? "copiar" : "branco");
   };
 
-  const abrir = (o: boolean) => {
-    if (o) {
-      const emp = empresaInicial ?? "";
-      setEmpresaId(emp); setFiltro(""); setSetor(""); setArquivo(null); setEmail(null);
-      sugerir(emp, "");
-    }
-    onOpenChange(o);
-  };
+  // A janela é aberta pelo pai (botão "Nova competência" ou "+ Competência" dentro da empresa):
+  // prepara o formulário toda vez que abre, já com a empresa de onde veio.
+  const [trocarEmpresa, setTrocarEmpresa] = useState(false);
+  useEffect(() => {
+    if (!aberta) return;
+    const emp = empresaInicial ?? "";
+    setEmpresaId(emp); setFiltro(""); setSetor(""); setArquivo(null); setEmail(null); setTrocarEmpresa(false);
+    sugerir(emp, "");
+  }, [aberta, empresaInicial]); // eslint-disable-line react-hooks/exhaustive-deps
+  const abrir = (o: boolean) => onOpenChange(o);
+  const empresaFixa = !!empresaInicial && empresaId === empresaInicial && !trocarEmpresa;
+  const nomeEmpresa = empresas.find((e) => e.id === empresaId)?.razao_social;
 
   const empresasFiltradas = empresas.filter((e) => !filtro || e.razao_social.toLowerCase().includes(filtro.toLowerCase())).slice(0, 200);
 
@@ -670,6 +674,12 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
         <div className="space-y-4">
           <div className="space-y-1.5">
             <Label>Empresa</Label>
+            {empresaFixa ? (
+              <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+                <span className="flex min-w-0 items-center gap-2 font-medium"><Building2 className="h-4 w-4 shrink-0 text-primary" /><span className="truncate">{nomeEmpresa ?? "Empresa selecionada"}</span></span>
+                <Button type="button" variant="link" size="sm" className="h-auto shrink-0 px-0 text-xs" onClick={() => setTrocarEmpresa(true)}>Trocar</Button>
+              </div>
+            ) : (<>
             <Select value={empresaId} onValueChange={(v) => {
               setEmpresaId(v); setSetor(""); setEmail(null);
               sugerir(v, "");
@@ -681,6 +691,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">As empresas vêm do cadastro em Configuração → Empresas.</p>
+            </>)}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="nova-setor">Setor / departamento do cliente <span className="font-normal text-muted-foreground">(opcional)</span></Label>
