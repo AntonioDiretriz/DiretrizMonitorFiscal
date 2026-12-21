@@ -58,6 +58,9 @@ import { db as supabase } from "@/lib/dp/db";
 import type { LogicaCalculo, NcmLegislacao } from "@/lib/fronteira/logicas-calculo";
 import { parseInputNumber } from "@/lib/fronteira/logicas-calculo";
 import { exportarConferenciaXLSX, type ConferenciaNotaExport } from "@/lib/fronteira/exportar";
+import { FiltroNotasBar } from "@/components/fronteira/FiltroNotasBar";
+import { corDaDiferenca, emCentavos, filtrarNotas, FILTRO_INICIAL, type FiltroNotas } from "@/lib/fronteira/filtro-notas";
+import { itensParaGuardar } from "@/lib/fronteira/insights-ncm";
 
 
 const fmtBRL = (n: number) =>
@@ -554,7 +557,7 @@ export default function FronteiraAuditoria() {
         </div>
       )}
 
-      {resultado && !processando && <ResultadoView resultado={resultado} />}
+      {resultado && !processando && <ResultadoView resultado={resultado} xmls={xmlsParsed} />}
     </>
   );
 }
@@ -656,7 +659,7 @@ function DropZone({
   );
 }
 
-function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
+function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferencia; xmls?: NotaXML[] }) {
   const [linhaSelecionada, setLinhaSelecionada] = useState<LinhaConferencia | null>(null);
   const [linhaEdicao, setLinhaEdicao] = useState<LinhaConferencia | null>(null);
 
@@ -727,6 +730,10 @@ function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
       } as LinhaConferencia;
     });
   }, [resultado.notasConferidas, ajustes]);
+
+  // Só muda o que a tabela mostra: totais, exportação e histórico usam todas as linhas.
+  const [filtro, setFiltro] = useState<FiltroNotas>(FILTRO_INICIAL);
+  const linhasVisiveis = useMemo(() => filtrarNotas(linhas, filtro), [linhas, filtro]);
 
   const icmsCalculadoTotal = useMemo(
     () => linhas.reduce((s, n) => s + n.icmsCalculado, 0),
@@ -862,10 +869,15 @@ function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
         .single();
       if (errSes || !sessao) throw errSes ?? new Error("Falha ao criar sessão");
 
+      // Itens de cada nota (NCM, produto, valor): alimentam a análise por NCM do relatório em PDF.
+      const xmlPorChave = new Map(xmls.map((x) => [x.chaveAcesso || `${x.nNF}|${x.cnpjEmitente}`, x]));
+      const xmlPorNota = new Map(xmls.map((x) => [`${x.nNF}|${x.cnpjEmitente}`, x]));
       const notasRows = linhas.map((n) => {
         const k = `${n.nNF}|${n.cnpjEmitente}`;
         const aj = ajustes[k];
+        const xml = (n.chaveAcesso ? xmlPorChave.get(n.chaveAcesso) : undefined) ?? xmlPorNota.get(k);
         return {
+          itens_xml: itensParaGuardar(xml, n.memoria, n.icmsCalculado, n.suportado),
           sessao_id: sessao.id,
           nnf: n.nNF,
           cnpj_emitente: n.cnpjEmitente,
@@ -879,8 +891,16 @@ function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
         };
       });
       if (notasRows.length > 0) {
-        const { error: errNotas } = await supabase.from("ff_conferencia_notas").insert(notasRows);
-        if (errNotas) throw errNotas;
+        let { error: errNotas } = await supabase.from("ff_conferencia_notas").insert(notasRows);
+        // Banco ainda sem a coluna itens_xml: salva sem os itens (o PDF sai sem a análise por NCM).
+        if (errNotas && /itens_xml/.test(errNotas.message ?? "")) {
+          ({ error: errNotas } = await supabase.from("ff_conferencia_notas").insert(notasRows.map(({ itens_xml: _, ...r }) => r)));
+          if (!errNotas) toast.warning("Notas salvas sem os itens dos XMLs", { description: "Falta aplicar a atualização do banco (coluna itens_xml)." });
+        }
+        if (errNotas) {
+          await supabase.from("ff_sessoes_auditoria").delete().eq("id", sessao.id);
+          throw errNotas;
+        }
       }
 
       setSessaoSalvaId(sessao.id);
@@ -956,13 +976,14 @@ function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
       <div className="rounded-lg border bg-card">
         <div className="flex items-center justify-between px-5 py-3 text-sm">
           <div className="font-semibold">
-            Notas conferidas ({linhas.length})
+            Notas conferidas ({linhasVisiveis.length === linhas.length ? linhas.length : `${linhasVisiveis.length} de ${linhas.length}`})
           </div>
           <div className="text-xs text-muted-foreground">
             {resultado.estatisticas.xmlsRecebidos} XMLs recebidos ·{" "}
             {resultado.estatisticas.xmlsDescartados} descartados
           </div>
         </div>
+        {linhas.length > 0 && <FiltroNotasBar notas={linhas} filtro={filtro} onChange={setFiltro} />}
         <TooltipProvider delayDuration={150}>
         <div className="overflow-x-auto">
         <Table>
@@ -989,14 +1010,14 @@ function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {linhas.length === 0 ? (
+            {linhasVisiveis.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={mostrarColunasXML ? 16 : 7} className="py-6 text-center text-sm text-muted-foreground">
-                  Nenhuma nota encontrada no extrato.
+                  {linhas.length === 0 ? "Nenhuma nota encontrada no extrato." : "Nenhuma nota com esse filtro."}
                 </TableCell>
               </TableRow>
             ) : (
-              linhas.map((n) => {
+              linhasVisiveis.map((n) => {
                 const k = `${n.nNF}|${n.cnpjEmitente}`;
                 const aj = ajustes[k];
                 const xi = n.xmlInfo;
@@ -1049,14 +1070,10 @@ function ResultadoView({ resultado }: { resultado: ResultadoConferencia }) {
                   <TableCell
                     className={cn(
                       "text-right font-medium tabular-nums",
-                      n.diferenca > 0
-                        ? "text-emerald-600"
-                        : n.diferenca < 0
-                          ? "text-destructive"
-                          : "text-muted-foreground",
+                      { VERDE: "text-emerald-600", VERMELHO: "text-destructive", CINZA: "text-muted-foreground" }[corDaDiferenca(n.diferenca)],
                     )}
                   >
-                    {fmtBRL(n.diferenca)}
+                    {fmtBRL(emCentavos(n.diferenca))}
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
@@ -1345,9 +1362,10 @@ function MemoriaDialog({
                 </div>
                 {!diffOk && (
                   <p className="text-xs text-muted-foreground">
+                    {/* Diferença = calculado − SEFAZ: negativa quer dizer que a SEFAZ cobrou mais. */}
                     {linha.diferenca < 0
-                      ? "SEFAZ cobrou a menos do que o calculado."
-                      : "SEFAZ cobrou a mais do que o calculado."}
+                      ? "SEFAZ cobrou a mais do que o calculado."
+                      : "SEFAZ cobrou a menos do que o calculado."}
                   </p>
                 )}
               </section>

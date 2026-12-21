@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Eye, Inbox, Trash2 } from "lucide-react";
+import { Download, Eye, FileText, Inbox, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,7 +13,10 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { db as supabase } from "@/lib/dp/db";
 import { formatBRL, formatCNPJ, formatDateShort, formatPeriodoFiscal } from "@/lib/fronteira/format";
-import { exportarConferenciaXLSX, type ConferenciaNotaExport } from "@/lib/fronteira/exportar";
+import { exportarConferenciaXLSX } from "@/lib/fronteira/exportar";
+import { insightsDasNotas, type ItensGuardados, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
+import { gerarConferenciaPDF, type NotaRelatorio } from "@/lib/fronteira/relatorio-conferencia-pdf";
+import logoRelatorioUrl from "@/assets/logo-diretriz-relatorio.png";
 import { cn } from "@/lib/utils";
 
 interface SessaoHistoricoRow {
@@ -24,7 +27,7 @@ interface SessaoHistoricoRow {
   status: string;
   total_casos: number;
   valor_recuperavel: number | null;
-  empresa: { id: string; razao_social: string; inscricao_estadual: string | null } | null;
+  empresa: { id: string; razao_social: string; cnpj: string | null; inscricao_estadual: string | null } | null;
 }
 
 interface NotaSessaoRow {
@@ -37,7 +40,57 @@ interface NotaSessaoRow {
   diferenca: number | null;
   icms_xml_editado: number | null;
   motivo_edicao: string | null;
+  itens_xml?: ItensGuardados | null;
 }
+
+const COLUNAS_NOTA = "id,nnf,cnpj_emitente,nome_emitente,valor_nf,icms_sefaz,icms_calculado,diferenca,icms_xml_editado,motivo_edicao";
+const TAMANHO_PAGINA = 1000;
+
+/**
+ * Todas as notas da auditoria. O Supabase devolve no máximo 1000 linhas por consulta:
+ * busca em páginas para o relatório não sair incompleto. Com `comItens`, traz também os
+ * itens guardados (se a coluna ainda não existir no banco, segue sem eles).
+ */
+export async function carregarNotasDaSessao(sessaoId: string, comItens = false): Promise<NotaSessaoRow[]> {
+  const todas: NotaSessaoRow[] = [];
+  let colunas = comItens ? `${COLUNAS_NOTA},itens_xml` : COLUNAS_NOTA;
+  for (;;) {
+    const { data, error } = await supabase
+      .from("ff_conferencia_notas")
+      .select(colunas)
+      .eq("sessao_id", sessaoId)
+      .order("nnf")
+      .order("id")
+      .range(todas.length, todas.length + TAMANHO_PAGINA - 1);
+    if (error && colunas !== COLUNAS_NOTA && /itens_xml/.test(error.message ?? "")) {
+      colunas = COLUNAS_NOTA;
+      continue;
+    }
+    if (error) throw error;
+    todas.push(...((data ?? []) as unknown as NotaSessaoRow[]));
+    if (!data || data.length < TAMANHO_PAGINA) return todas;
+  }
+}
+
+const paraRelatorio = (n: NotaSessaoRow): NotaRelatorio & { itens: ItensGuardados | null } => ({
+  nNF: n.nnf,
+  cnpjEmitente: n.cnpj_emitente,
+  nomeEmitente: n.nome_emitente,
+  vNF: Number(n.valor_nf ?? 0),
+  icmsSefaz: Number(n.icms_sefaz ?? 0),
+  icmsCalculado: Number(n.icms_calculado ?? 0),
+  diferenca: Number(n.diferenca ?? 0),
+  icmsXmlEditado: n.icms_xml_editado != null ? Number(n.icms_xml_editado) : null,
+  motivoEdicao: n.motivo_edicao,
+  itens: n.itens_xml ?? null,
+});
+
+const nomeArquivo = (razao: string, periodo: string) => {
+  const empresa = razao.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
+  const d = new Date();
+  const p2 = (v: number) => String(v).padStart(2, "0");
+  return `auditoria_${empresa || "empresa"}_${periodo.replace("/", "-")}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`;
+};
 
 /**
  * Auditorias salvas no histórico. Com `empresaId`, mostra só as da empresa;
@@ -48,6 +101,7 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
   const [sessaoAberta, setSessaoAberta] = useState<SessaoHistoricoRow | null>(null);
   const [sessaoExcluir, setSessaoExcluir] = useState<SessaoHistoricoRow | null>(null);
   const [excluindo, setExcluindo] = useState(false);
+  const [gerandoPdf, setGerandoPdf] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
   const { data, isLoading, error } = useQuery({
@@ -55,7 +109,7 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
     queryFn: async (): Promise<SessaoHistoricoRow[]> => {
       let q = supabase
         .from("ff_sessoes_auditoria")
-        .select("id, created_at, periodo_fiscal, numero_extrato, status, total_casos, valor_recuperavel, empresa:empresas(id, razao_social, inscricao_estadual)")
+        .select("id, created_at, periodo_fiscal, numero_extrato, status, total_casos, valor_recuperavel, empresa:empresas(id, razao_social, cnpj, inscricao_estadual)")
         .order("created_at", { ascending: false });
       if (empresaId) q = q.eq("empresa_id", empresaId);
       const { data, error } = await q;
@@ -68,31 +122,70 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
     if (error) toast.error("Erro ao carregar histórico", { description: error.message });
   }, [error]);
 
-  async function carregarNotas(sessaoId: string): Promise<NotaSessaoRow[]> {
-    const { data, error } = await supabase
-      .from("ff_conferencia_notas")
-      .select("nnf,cnpj_emitente,nome_emitente,valor_nf,icms_sefaz,icms_calculado,diferenca,icms_xml_editado,motivo_edicao")
-      .eq("sessao_id", sessaoId)
-      .order("nnf");
-    if (error) throw error;
-    return (data ?? []) as NotaSessaoRow[];
+  async function gerarPdf(sessao: SessaoHistoricoRow, acao: "ver" | "baixar") {
+    // A aba precisa ser aberta ainda no clique, senão o navegador bloqueia o pop-up.
+    const aba = acao === "ver" ? window.open("", "_blank") : null;
+    setGerandoPdf(sessao.id);
+    try {
+      const [linhas, logo, regimes] = await Promise.all([
+        carregarNotasDaSessao(sessao.id, true),
+        fetch(logoRelatorioUrl).then((r) => {
+          if (!r.ok) throw new Error("Falha ao carregar o logo do relatório");
+          return r.arrayBuffer();
+        }),
+        // O tratamento por NCM é complementar: sem ele, a análise sai como "sem regime cadastrado".
+        supabase.from("ff_ncms_regimes").select("ncm, regime, vigencia_inicio, vigencia_fim").then(({ data, error }) => {
+          if (error) console.error("Regimes de NCM", error);
+          return (data ?? []) as RegimeNcm[];
+        }),
+      ]);
+      const notas = linhas.map(paraRelatorio);
+      let ncms = null;
+      try {
+        ncms = insightsDasNotas(notas, regimes, sessao.periodo_fiscal);
+      } catch (e) {
+        console.error("Erro na análise por NCM", e);
+        toast.warning("Relatório gerado sem a análise por NCM", { description: e instanceof Error ? e.message : String(e) });
+      }
+      const bytes = await gerarConferenciaPDF(
+        notas,
+        {
+          razaoSocial: sessao.empresa?.razao_social ?? "",
+          cnpj: sessao.empresa?.cnpj,
+          inscricaoEstadual: sessao.empresa?.inscricao_estadual,
+          periodoFiscal: sessao.periodo_fiscal,
+          numeroExtrato: sessao.numero_extrato,
+          dataAuditoria: sessao.created_at,
+        },
+        logo,
+        ncms,
+      );
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+      if (aba) {
+        aba.location.href = url;
+      } else {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = nomeArquivo(sessao.empresa?.razao_social ?? "", sessao.periodo_fiscal);
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        toast.success("PDF gerado");
+      }
+    } catch (e) {
+      aba?.close();
+      toast.error("Erro ao gerar o PDF", { description: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setGerandoPdf(null);
+    }
   }
 
   async function exportarSessao(sessao: SessaoHistoricoRow) {
     const razaoSocial = sessao.empresa?.razao_social ?? "";
     const ie = sessao.empresa?.inscricao_estadual ?? null;
     try {
-      const notas = await carregarNotas(sessao.id);
-      const exportRows: ConferenciaNotaExport[] = notas.map((n) => ({
-        nNF: n.nnf,
-        cnpjEmitente: n.cnpj_emitente,
-        vNF: Number(n.valor_nf ?? 0),
-        icmsSefaz: Number(n.icms_sefaz ?? 0),
-        icmsCalculado: Number(n.icms_calculado ?? 0),
-        diferenca: Number(n.diferenca ?? 0),
-        icmsXmlEditado: n.icms_xml_editado != null ? Number(n.icms_xml_editado) : null,
-        motivoEdicao: n.motivo_edicao,
-      }));
+      const exportRows = (await carregarNotasDaSessao(sessao.id)).map(paraRelatorio);
       await exportarConferenciaXLSX(exportRows, {
         razaoSocial,
         inscricaoEstadual: ie ?? undefined,
@@ -163,7 +256,7 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
               <th className="px-5 py-2.5 text-right font-medium">Notas</th>
               <th className="px-5 py-2.5 text-right font-medium">Diferença</th>
               <th className="px-5 py-2.5 text-left font-medium">Status</th>
-              <th className="px-5 py-2.5 text-right font-medium w-32">Ações</th>
+              <th className="px-5 py-2.5 text-right font-medium w-44">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -194,14 +287,28 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
                 <td className="px-5 py-3 text-xs">{s.status}</td>
                 <td className="px-5 py-3 text-right">
                   <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-                    <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => setSessaoAberta(s)}>
+                    <Button variant="ghost" size="sm" className="h-7 px-2" title="Ver notas" aria-label="Ver notas" onClick={() => setSessaoAberta(s)}>
                       <Eye className="h-3.5 w-3.5" />
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       className="h-7 px-2"
-                      onClick={() => void exportarSessao(s)}
+                      title="Ver relatório em PDF"
+                      aria-label="Ver relatório em PDF"
+                      disabled={gerandoPdf !== null}
+                      onClick={() => void gerarPdf(s, "ver")}
+                    >
+                      {gerandoPdf === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2"
+                      title="Baixar relatório em PDF"
+                      aria-label="Baixar relatório em PDF"
+                      disabled={gerandoPdf !== null}
+                      onClick={() => void gerarPdf(s, "baixar")}
                     >
                       <Download className="h-3.5 w-3.5" />
                     </Button>
@@ -227,7 +334,9 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
       <SessaoNotasDialog
         sessao={sessaoAberta}
         onClose={() => setSessaoAberta(null)}
-        onExport={(s) => exportarSessao(s)}
+        gerandoPdf={gerandoPdf !== null}
+        onPdf={(s) => void gerarPdf(s, "baixar")}
+        onExcel={(s) => void exportarSessao(s)}
       />
 
       <AlertDialog open={sessaoExcluir !== null} onOpenChange={(o) => !o && !excluindo && setSessaoExcluir(null)}>
@@ -262,24 +371,22 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
 function SessaoNotasDialog({
   sessao,
   onClose,
-  onExport,
+  gerandoPdf,
+  onPdf,
+  onExcel,
 }: {
   sessao: SessaoHistoricoRow | null;
   onClose: () => void;
-  onExport: (s: SessaoHistoricoRow) => void;
+  gerandoPdf: boolean;
+  onPdf: (s: SessaoHistoricoRow) => void;
+  onExcel: (s: SessaoHistoricoRow) => void;
 }) {
   const open = sessao !== null;
   const { data: notas, isLoading } = useQuery({
     queryKey: ["sessao-notas", sessao?.id],
     queryFn: async (): Promise<NotaSessaoRow[]> => {
       if (!sessao) return [];
-      const { data, error } = await supabase
-        .from("ff_conferencia_notas")
-        .select("nnf,cnpj_emitente,nome_emitente,valor_nf,icms_sefaz,icms_calculado,diferenca,icms_xml_editado,motivo_edicao")
-        .eq("sessao_id", sessao.id)
-        .order("nnf");
-      if (error) throw error;
-      return (data ?? []) as NotaSessaoRow[];
+      return carregarNotasDaSessao(sessao.id);
     },
     enabled: open,
   });
@@ -293,11 +400,16 @@ function SessaoNotasDialog({
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-3 text-sm">
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
             {sessao && (
-              <Button size="sm" variant="outline" onClick={() => onExport(sessao)}>
-                <Download className="mr-1.5 h-4 w-4" /> Exportar Excel
-              </Button>
+              <>
+                <Button size="sm" variant="outline" onClick={() => onExcel(sessao)}>
+                  Exportar Excel
+                </Button>
+                <Button size="sm" disabled={gerandoPdf} onClick={() => onPdf(sessao)}>
+                  <Download className="mr-1.5 h-4 w-4" /> Baixar PDF
+                </Button>
+              </>
             )}
           </div>
           {isLoading ? (
