@@ -34,6 +34,7 @@ import DiagnosticoFiscal from "./pages/DiagnosticoFiscal";
 import ConfiguracaoObrigacoes from "./pages/ConfiguracaoObrigacoes";
 import FinanceInsight from "./pages/FinanceInsight";
 import Relatorios from "./pages/Relatorios";
+import PainelGerencial from "./pages/PainelGerencial";
 import Departamentos from "./pages/Departamentos";
 import NotFound from "./pages/NotFound";
 import AuthBanco from "./pages/AuthBanco";
@@ -117,6 +118,7 @@ const App = () => (
               <Route path="/configuracao/obrigacoes" element={<ConfiguracaoObrigacoes />} />
               <Route path="/finance-insight" element={<FinanceInsight />} />
               <Route path="/relatorios" element={<Relatorios />} />
+              <Route path="/painel-gerencial" element={<ModuloGuard modulo="relatorios:painel"><PainelGerencial /></ModuloGuard>} />
               <Route path="/departamentos" element={<Departamentos />} />
               <Route path="/comissao-esocial" element={<ModuloGuard modulo="dp:analise-folha"><ComissaoESocial /></ModuloGuard>} />
               <Route path="/comissao-esocial/dashboard/:id" element={<ModuloGuard modulo="dp:analise-folha"><ComissaoESocialDashboard /></ModuloGuard>} />

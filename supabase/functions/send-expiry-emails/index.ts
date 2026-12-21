@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { DIAS_DO_CICLO, etapaDoAviso, FAIXA_ETAPA, type Etapa } from "./etapas.ts";
+import { DIAS_PADRAO, etapaDoAviso, janelaDaEtapa, normalizarDias, type Etapa } from "./etapas.ts";
 
 const RESEND_API_KEY            = Deno.env.get("RESEND_API_KEY");
 const SUPABASE_URL              = Deno.env.get("SUPABASE_URL")!;
@@ -102,28 +102,37 @@ serve(async () => {
   const today   = new Date();
   const fmt     = (d: Date) => d.toISOString().split("T")[0];
   const todayStr = fmt(today);
-  const maxDate  = new Date(today); maxDate.setDate(today.getDate() + 32);
+
+  // Dias de aviso escolhidos por cada escritório (sem configuração: 30, 15 e 7)
+  const { data: configs, error: erroConfig } = await supabase.from("avisos_config").select("user_id, tipo, dias");
+  if (erroConfig) console.error("avisos_config (usando o padrão):", erroConfig);
+  const { data: membros } = await supabase.from("usuarios_perfil").select("user_id, escritorio_owner_id").not("user_id", "is", null);
+  const donoDe = new Map((membros ?? []).map((m: any) => [m.user_id, m.escritorio_owner_id]));
+  const diasDe = new Map((configs ?? []).map((c: any) => [`${c.user_id}|${c.tipo}`, normalizarDias(c.dias)]));
+  const diasAviso = (userId: string, tipo: string) => diasDe.get(`${donoDe.get(userId) ?? userId}|${tipo}`) ?? DIAS_PADRAO;
+  const maiorAviso = Math.max(DIAS_PADRAO[0], ...[...diasDe.values()].map((d) => d[0]));
+  const maxDate  = new Date(today); maxDate.setDate(today.getDate() + maiorAviso + 2);
 
   const nivelPorDias = (dias: number) => dias <= 7 ? "critico" : "aviso";
 
-  const getTier = (dateStr: string) => etapaDoAviso(todayStr, dateStr);
+  const getTier = (dateStr: string, dias?: number[]) => etapaDoAviso(todayStr, dateStr, dias);
 
   // Já saiu aviso desta etapa no ciclo atual? Em erro de leitura, não arrisca repetir o e-mail.
   async function jaEnviou(referenciaId: string, tier: Etapa): Promise<boolean> {
-    const janela = new Date(today); janela.setDate(today.getDate() - DIAS_DO_CICLO);
+    const janela = new Date(today); janela.setDate(today.getDate() - janelaDaEtapa(tier));
     const { data, error } = await supabase
       .from("email_notificacoes")
       .select("id")
       .eq("referencia_id", referenciaId)
-      .gte("dias_aviso", FAIXA_ETAPA[tier].de)
-      .lte("dias_aviso", FAIXA_ETAPA[tier].ate)
+      .gte("dias_aviso", tier.de)
+      .lte("dias_aviso", tier.ate)
       .gte("enviado_em", janela.toISOString())
       .limit(1);
     if (error) { console.error("jaEnviou:", error); return true; }
     return (data?.length ?? 0) > 0;
   }
 
-  // ── Certidões vencendo nos próximos 30 dias ──────────────────────────────
+  // ── Certidões vencendo ──────────────────────────────
   const { data: certidoes } = await supabase
     .from("certidoes")
     .select("*, empresas(razao_social, email_responsavel)")
@@ -134,7 +143,7 @@ serve(async () => {
   for (const cert of certidoes ?? []) {
     const email = cert.empresas?.email_responsavel;
     if (!email) continue;
-    const t = getTier(cert.data_validade);
+    const t = getTier(cert.data_validade, diasAviso(cert.user_id, "certidao"));
     if (!t) continue;
     if (await jaEnviou(cert.id, t.tier)) continue;
     const { dias } = t;
@@ -166,7 +175,7 @@ serve(async () => {
     });
   }
 
-  // ── Certificados Digitais vencendo nos próximos 30 dias ──────────────────
+  // ── Certificados Digitais vencendo ──────────────────
   const { data: certificados } = await supabase
     .from("certificados")
     .select("*")
@@ -175,7 +184,7 @@ serve(async () => {
 
   for (const cert of certificados ?? []) {
     if (!cert.email_cliente) continue;
-    const t = getTier(cert.data_vencimento);
+    const t = getTier(cert.data_vencimento, diasAviso(cert.user_id, "certificado"));
     if (!t) continue;
     if (await jaEnviou(cert.id, t.tier)) continue;
     const { dias } = t;
@@ -210,7 +219,7 @@ serve(async () => {
     });
   }
 
-  // ── Caixas Postais vencendo nos próximos 30 dias ─────────────────────────
+  // ── Caixas Postais vencendo ─────────────────────────
   const { data: caixas } = await supabase
     .from("caixas_postais")
     .select("*")
@@ -219,7 +228,7 @@ serve(async () => {
     .eq("contrato_status", "ativo");
 
   for (const caixa of caixas ?? []) {
-    const t = getTier(caixa.data_vencimento);
+    const t = getTier(caixa.data_vencimento, diasAviso(caixa.user_id, "caixa_postal"));
     if (!t) continue;
     if (await jaEnviou(caixa.id, t.tier)) continue;
     const { dias } = t;
@@ -349,7 +358,7 @@ serve(async () => {
         destinatario_email: ownerEmail, assunto, dias_aviso: 0,
       });
       if (notifId) {
-        await sendEmail(ownerEmail, assunto, emailBase(
+        await sendEmail(notifId, ownerEmail, assunto, emailBase(
           `Aniversário hoje: ${socio.nome}`,
           `<p>Olá,</p>
            <p>Hoje é aniversário de <strong>${socio.nome}</strong>, sócio de

@@ -1,3 +1,19 @@
+/** Item da NF-e, com nomes curtos porque fica gravado junto da nota (painel de NCMs). */
+export interface XmlItem {
+  ncm: string;
+  desc: string;
+  /** Origem da mercadoria (0 a 8, tabela A do ICMS). */
+  orig: string;
+  cfop: string;
+  un: string;
+  q: number;
+  /** Valor dos produtos (vProd). */
+  prod: number;
+  /** Custo na nota: produto - desconto + frete + seguro + outras + IPI + ICMS ST + FCP ST. */
+  custo: number;
+  icms: number;
+}
+
 export interface XmlNfeData {
   chNFe: string;
   nNF: string;
@@ -28,7 +44,14 @@ export interface XmlNfeData {
    */
   vEscriturado?: number;
   cancelada: boolean;
-
+  /** 0 = entrada, 1 = saída (do ponto de vista de quem emitiu). */
+  tpNF?: string;
+  /** 1 normal, 2 complementar, 3 ajuste, 4 devolução. */
+  finNFe?: string;
+  ufEmit?: string;
+  ufDest?: string;
+  xNomeDest?: string;
+  itens?: XmlItem[];
 }
 
 export interface ExcelNfeData {

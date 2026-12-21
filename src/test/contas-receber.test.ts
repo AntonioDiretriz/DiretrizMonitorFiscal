@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   acharCabecalho, chaveConta, conciliar, detectarFaturamento, detectarRecebimento, lerData, lerValor,
-  montarFaturamento, montarRecebimentos, normalizarNome, situacao, type ContaAberta,
+  chaveRecebimento, montarFaturamento, montarRecebimentos, normalizarNome, separarJaBaixados, separarNovos, situacao, type ContaAberta,
 } from "@/lib/financeiro/receber";
 
 describe("leitura de valores e datas", () => {
@@ -89,5 +89,33 @@ describe("baixa automática", () => {
     expect(situacao({ status: "aberto", vencimento: "2026-12-10" }, "2026-12-17")).toBe("vencido");
     expect(situacao({ status: "parcial", vencimento: "2026-12-30" }, "2026-12-17")).toBe("parcial");
     expect(situacao({ status: "recebido", vencimento: "2026-12-10" }, "2026-12-17")).toBe("recebido");
+  });
+});
+
+describe("reimportação", () => {
+  const item = (vencimento: string | null, valor = 500) => ({ cliente: "Alfa", documento: "", numero: "10", emissao: null, vencimento, valor });
+  const conta = { cliente: "ALFA LTDA", documento: null, numero: "0010", vencimento: "2027-01-10", valor: 500 };
+  it("parcela da mesma nota entra; a mesma parcela não", () => {
+    const r = separarNovos([item("2027-01-10"), item("2027-02-10")], [conta], null);
+    expect(r.novos.map((i) => i.vencimento)).toEqual(["2027-02-10"]);
+    expect(r.parcelas).toBe(1);
+  });
+  it("sem vencimento no relatório, trocar o vencimento padrão não duplica", () =>
+    expect(separarNovos([item("2027-01-20")], [conta], "2027-01-20").novos).toEqual([]));
+
+  const rec = { cliente: "Alfa", documento: "", numero: "10", data: "2027-01-05", valor: 200 };
+  it("mesmo pagamento parcial não soma duas vezes; pagamento novo entra", () => {
+    const ant = [{ k: chaveRecebimento(rec), conta: "a" }];
+    const r = separarJaBaixados([rec, { ...rec, data: "2027-01-08" }], ant, new Set(["a"]));
+    expect(r.repetidos).toHaveLength(1);
+    expect(r.novos.map((i) => i.data)).toEqual(["2027-01-08"]);
+    expect(separarJaBaixados([rec, rec], ant, new Set(["a"])).novos).toHaveLength(1);
+  });
+  it("baixa desfeita pode ser importada de novo", () =>
+    expect(separarJaBaixados([rec], [{ k: chaveRecebimento(rec), conta: "a" }], new Set()).novos).toHaveLength(1));
+  it("pagamento acima do saldo informa a sobra", () => {
+    const r = conciliar([{ id: "a", cliente: "Alfa", documento: null, numero: "10", vencimento: "2027-01-10", valor: 500, valor_recebido: 0 }], [{ ...rec, valor: 530 }]);
+    expect(r.baixas[0]).toMatchObject({ valor: 500, quitada: true });
+    expect(r.sobras).toMatchObject([{ contaId: "a", valor: 30 }]);
   });
 });

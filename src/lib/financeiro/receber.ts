@@ -159,6 +159,45 @@ export function chaveConta(c: { cliente: string; documento?: string | null; nume
   return c.numero ? `${quem}|n${normalizarNumero(c.numero)}` : `${quem}|${c.vencimento ?? ""}|${c.valor.toFixed(2)}`;
 }
 
+/**
+ * O que falta importar. Mesmo nº com vencimento próprio e diferente é parcela da mesma nota;
+ * sem vencimento no relatório, vale só o nº (o vencimento padrão pode mudar entre importações).
+ */
+export function separarNovos(
+  itens: ItemFaturamento[],
+  contas: { cliente: string; documento?: string | null; numero?: string | null; vencimento: string; valor: number }[],
+  vencimentoPadrao: string | null,
+) {
+  const chaves = new Set(contas.map((c) => chaveConta(c)));
+  const comVenc = new Set(contas.map((c) => `${chaveConta(c)}|${c.vencimento}`));
+  const novos: ItemFaturamento[] = [];
+  let parcelas = 0;
+  for (const i of itens) {
+    const k = chaveConta(i);
+    if (!chaves.has(k)) { novos.push(i); continue; }
+    const proprio = !!i.numero && !!i.vencimento && i.vencimento !== vencimentoPadrao;
+    if (proprio && !comVenc.has(`${k}|${i.vencimento}`)) { novos.push(i); parcelas++; }
+  }
+  return { novos, parcelas };
+}
+
+/** Identifica um recebimento para não dar a mesma baixa de novo ao reimportar o relatório. */
+export const chaveRecebimento = (r: ItemRecebimento) =>
+  `${soDigitos(r.documento) || normalizarNome(r.cliente)}|${r.numero ? normalizarNumero(r.numero) : ""}|${r.data ?? ""}|${r.valor.toFixed(2)}`;
+export type Aplicado = { k: string; conta: string };
+
+/** Tira do relatório o que já foi baixado antes. Baixa desfeita (conta sem valor recebido) volta a valer. */
+export function separarJaBaixados(itens: ItemRecebimento[], anteriores: Aplicado[], contasComBaixa: Set<string>) {
+  const restam = new Map<string, number>();
+  for (const a of anteriores) if (contasComBaixa.has(a.conta)) restam.set(a.k, (restam.get(a.k) ?? 0) + 1);
+  const novos: ItemRecebimento[] = [], repetidos: ItemRecebimento[] = [];
+  for (const i of itens) {
+    const k = chaveRecebimento(i), n = restam.get(k) ?? 0;
+    if (n > 0) { restam.set(k, n - 1); repetidos.push(i); } else novos.push(i);
+  }
+  return { novos, repetidos };
+}
+
 // ───────────── Baixa automática ─────────────
 const TOLERANCIA = 0.05;
 
@@ -176,6 +215,8 @@ export function conciliar(contas: ContaAberta[], recebimentos: ItemRecebimento[]
     .sort((a, b) => a.vencimento.localeCompare(b.vencimento));
   const baixas: Baixa[] = [];
   const naoIdentificados: { indice: number; item: ItemRecebimento }[] = [];
+  /** Pagamento maior que o saldo da conta: a diferença não é baixada e precisa ser conferida. */
+  const sobras: { contaId: string; item: ItemRecebimento; valor: number }[] = [];
 
   recebimentos.forEach((r, indice) => {
     const doc = soDigitos(r.documento), nome = normalizarNome(r.cliente), num = r.numero ? normalizarNumero(r.numero) : "";
@@ -200,9 +241,11 @@ export function conciliar(contas: ContaAberta[], recebimentos: ItemRecebimento[]
     const valor = Math.min(r.valor, antes);
     const depois = Math.round((antes - valor) * 100) / 100;
     saldo.set(conta.id, depois);
+    const sobra = Math.round((r.valor - valor) * 100) / 100;
+    if (sobra > TOLERANCIA) sobras.push({ contaId: conta.id, item: r, valor: sobra });
     baixas.push({ contaId: conta.id, recebimento: indice, valor, data: r.data, regra, quitada: depois <= TOLERANCIA });
   });
-  return { baixas, naoIdentificados };
+  return { baixas, naoIdentificados, sobras };
 }
 
 /** Situação para a tela: recebida, parcial, vencida (cobrar) ou a vencer. */

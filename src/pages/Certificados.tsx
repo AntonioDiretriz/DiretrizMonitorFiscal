@@ -15,6 +15,8 @@ import { Plus, KeyRound, AlertTriangle, XCircle, CheckCircle2, Trash2, Pencil, F
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ExportButton } from "@/components/ExportButton";
 import { useToast } from "@/hooks/use-toast";
+import { FrequenciaAvisos } from "@/components/FrequenciaAvisos";
+import { textoDias, useAvisos } from "@/lib/avisos";
 import { format, differenceInDays } from "date-fns";
 import type { Tables } from "@/integrations/supabase/types";
 
@@ -42,6 +44,7 @@ function formatDocumento(v: string) {
 const EMPTY_FORM = { empresa: "", cnpj: "", tipo: "A1", data_vencimento: "", senha_certificado: "", email_cliente: "" };
 
 export default function Certificados() {
+  const { dias: diasAviso, etapas: etapasAviso } = useAvisos("certificado");
   const { user, ownerUserId } = useAuth();
   const { toast } = useToast();
   const [searchParams] = useSearchParams();
@@ -772,7 +775,7 @@ export default function Certificados() {
                     onChange={e => setForm(prev => ({ ...prev, email_cliente: e.target.value }))}
                     placeholder="contato@empresa.com.br"
                   />
-                  <p className="text-xs text-muted-foreground">Enviaremos alertas quando faltarem 30 dias para o vencimento.</p>
+                  <p className="text-xs text-muted-foreground">Enviaremos alertas quando faltarem {textoDias(diasAviso)} para o vencimento.</p>
                 </div>
 
               </form>
@@ -798,9 +801,7 @@ export default function Certificados() {
             <Mail className="h-4 w-4 text-blue-500" />
             Rastreamento de Notificações por Email
           </CardTitle>
-          <p className="text-xs text-muted-foreground">
-            Alertas automáticos disparados 30, 15 e 7 dias antes do vencimento
-          </p>
+          <FrequenciaAvisos tipo="certificado" />
         </CardHeader>
         <CardContent className="p-0">
           {emailNotificacoes.length === 0 ? (
@@ -1049,7 +1050,6 @@ export default function Certificados() {
             const notifs = emailNotificacoes
               .filter(n => n.referencia_id === drawerCert.id)
               .sort((a, b) => new Date(a.enviado_em).getTime() - new Date(b.enviado_em).getTime());
-            const milestones = [30, 15, 7];
             return (
               <>
                 <SheetHeader className="mb-4">
@@ -1070,14 +1070,14 @@ export default function Certificados() {
                   <div className="flex flex-col items-center justify-center py-12 text-muted-foreground gap-2">
                     <Mail className="h-10 w-10 opacity-20" />
                     <p className="text-sm">Nenhum alerta enviado ainda</p>
-                    <p className="text-xs text-center">Os alertas serão disparados automaticamente<br/>30, 15 e 7 dias antes do vencimento</p>
+                    <p className="text-xs text-center">Os alertas serão disparados automaticamente<br/>{textoDias(diasAviso)} antes do vencimento</p>
                   </div>
                 ) : (
                   <div className="relative">
                     <div className="absolute left-4 top-0 bottom-0 w-px bg-border" />
                     <div className="space-y-6 pl-10">
-                      {milestones.map(dias => {
-                        const n = notifs.find(x => x.dias_aviso <= dias && x.dias_aviso > (dias === 30 ? 15 : dias === 15 ? 7 : -1));
+                      {etapasAviso.map(({ etapa: dias, de, ate }) => {
+                        const n = notifs.find(x => x.dias_aviso >= de && x.dias_aviso <= ate);
                         return (
                           <div key={dias} className="relative">
                             <div className={`absolute -left-6 w-5 h-5 rounded-full border-2 flex items-center justify-center text-[9px] font-bold

@@ -15,8 +15,8 @@ import { ExportButton } from "@/components/ExportButton";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/dp/db";
 import {
-  acharCabecalho, chaveConta, conciliar, detectarFaturamento, detectarRecebimento, lerTabela, montarFaturamento,
-  montarRecebimentos, situacao, type CampoFaturamento, type CampoRecebimento, type ItemFaturamento, type ItemRecebimento,
+  acharCabecalho, chaveRecebimento, conciliar, detectarFaturamento, detectarRecebimento, lerTabela, montarFaturamento,
+  montarRecebimentos, separarJaBaixados, separarNovos, situacao, type Aplicado, type CampoFaturamento, type CampoRecebimento, type ItemFaturamento, type ItemRecebimento,
   type Mapa,
 } from "@/lib/financeiro/receber";
 
@@ -366,9 +366,26 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
   const [ini, setIni] = useState("");
   const [fim, setFim] = useState("");
   const [salvando, setSalvando] = useState(false);
+  const [repetir, setRepetir] = useState(false);
   const fat = tipo === "faturamento";
 
-  const fechar = () => { setArquivo(null); setRows([]); setMapaF({}); setMapaR({}); setVencPadrao(""); setIni(""); setFim(""); onClose(); };
+  // O que já foi baixado em importações anteriores (para não somar o mesmo pagamento de novo)
+  const anteriores = useQuery({
+    queryKey: ["contas_receber", "aplicados", ownerUserId],
+    enabled: !!ownerUserId && tipo === "recebimentos",
+    queryFn: async () => {
+      const out: Aplicado[] = [];
+      for (let de = 0; ; de += 1000) {
+        const { data, error } = await db.from("contas_receber_importacoes").select("aplicados:resumo->aplicados")
+          .eq("user_id", ownerUserId).eq("tipo", "recebimentos").order("id").range(de, de + 999);
+        if (error) throw error;
+        for (const l of (data ?? []) as { aplicados: Aplicado[] | null }[]) out.push(...(l.aplicados ?? []));
+        if (!data || data.length < 1000) return out;
+      }
+    },
+  });
+
+  const fechar = () => { setArquivo(null); setRows([]); setMapaF({}); setMapaR({}); setVencPadrao(""); setIni(""); setFim(""); setRepetir(false); onClose(); };
 
   const escolher = async (f: File | null) => {
     setArquivo(f); setRows([]);
@@ -392,18 +409,22 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
   const colunas = (rows[cab] ?? []).map((h, i) => ({ i, nome: String(h ?? "").trim() || `Coluna ${i + 1}` }));
   const itensF: ItemFaturamento[] = useMemo(() => (fat && rows.length ? montarFaturamento(rows, cab, mapaF, vencPadrao || null) : []), [fat, rows, cab, mapaF, vencPadrao]);
   const itensR: ItemRecebimento[] = useMemo(() => (!fat && rows.length ? montarRecebimentos(rows, cab, mapaR) : []), [fat, rows, cab, mapaR]);
-  const existentes = useMemo(() => new Set(contas.map((c) => chaveConta({ ...c, vencimento: c.data_vencimento, valor: Number(c.valor) }))), [contas]);
-  const novos = itensF.filter((i) => !existentes.has(chaveConta(i)));
+  const { novos, parcelas } = useMemo(() => separarNovos(
+    itensF, contas.map((c) => ({ ...c, vencimento: c.data_vencimento, valor: Number(c.valor) })), vencPadrao || null,
+  ), [itensF, contas, vencPadrao]);
   const semVencimento = novos.filter((i) => !i.vencimento).length;
 
   const noPeriodo = itensR.filter((r) => !r.data || ((!ini || r.data >= ini) && (!fim || r.data <= fim)));
+  const { novos: aBaixar, repetidos } = separarJaBaixados(
+    noPeriodo, repetir ? [] : anteriores.data ?? [], new Set(contas.filter((c) => Number(c.valor_recebido) > 0).map((c) => c.id)),
+  );
   const conciliacao = useMemo(() => conciliar(
     contas.filter((c) => c.status !== "recebido").map((c) => ({
       id: c.id, cliente: c.cliente, documento: c.documento, numero: c.numero, vencimento: c.data_vencimento,
       valor: Number(c.valor), valor_recebido: Number(c.valor_recebido),
     })),
-    noPeriodo,
-  ), [contas, noPeriodo]);
+    aBaixar,
+  ), [contas, aBaixar]);
   const contaPorId = new Map(contas.map((c) => [c.id, c]));
   const baixadasIds = new Set(conciliacao.baixas.map((b) => b.contaId));
   const continuamVencidas = contas.filter((c) => c.status !== "recebido" && !baixadasIds.has(c.id) && c.data_vencimento <= (fim || hojeISO()));
@@ -451,6 +472,8 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
           baixas: conciliacao.baixas.length,
           nao_identificados: conciliacao.naoIdentificados.map((n) => n.item),
           continuam_vencidas: continuamVencidas.length,
+          sobras: conciliacao.sobras.map((x) => ({ cliente: x.item.cliente, numero: x.item.numero, valor: x.valor })),
+          aplicados: conciliacao.baixas.map((b) => ({ k: chaveRecebimento(aBaixar[b.recebimento]), conta: b.contaId })),
         },
       }).select("id").single();
       if (error) throw error;
@@ -552,6 +575,7 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
                   <p><b>{novos.length}</b> conta(s) a gerar · <b>{moeda(novos.reduce((s, i) => s + i.valor, 0))}</b>
                     {itensF.length > novos.length && <span className="text-muted-foreground"> · {itensF.length - novos.length} já importada(s), serão ignoradas</span>}
                   </p>
+                  {parcelas > 0 && <p className="text-amber-700">{parcelas} linha(s) têm nº já importado, mas outro vencimento: entram como parcelas. Confira antes de gerar.</p>}
                   <Previa linhas={novos.slice(0, 6).map((i) => [i.cliente, i.numero || "—", dataBR(i.vencimento), moeda(i.valor)])} cab={["Cliente", "Nº", "Vencimento", "Valor"]} />
                   <Button className="w-full" onClick={gerarContas} disabled={salvando || !novos.length}>
                     {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Gerar {novos.length} conta(s) a receber
@@ -564,10 +588,23 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
                     {" "}({moeda(conciliacao.baixas.reduce((s, b) => s + b.valor, 0))})
                     {conciliacao.baixas.some((b) => !b.quitada) && <span className="text-amber-700"> · {conciliacao.baixas.filter((b) => !b.quitada).length} parcial(is)</span>}
                   </p>
+                  {anteriores.error && <p className="text-destructive">Não foi possível conferir as importações anteriores. Feche e tente de novo.</p>}
+                  {(repetidos.length > 0 || repetir) && (
+                    <label className="flex items-start gap-2 rounded bg-muted p-2">
+                      <input type="checkbox" className="mt-1" checked={repetir} onChange={(e) => setRepetir(e.target.checked)} />
+                      <span>{repetir ? "Baixando também o que já tinha sido importado." : `${repetidos.length} recebimento(s) já baixados em importação anterior foram ignorados.`} Marque só se forem pagamentos novos com os mesmos dados.</span>
+                    </label>
+                  )}
                   <Previa cab={["Conta", "Venc.", "Recebido", "Como identificou"]} linhas={conciliacao.baixas.slice(0, 8).map((b) => {
                     const c = contaPorId.get(b.contaId)!;
                     return [`${c.cliente}${c.numero ? ` · nº ${c.numero}` : ""}`, dataBR(c.data_vencimento), `${moeda(b.valor)}${b.quitada ? "" : " (parcial)"}`, b.regra];
                   })} />
+                  {conciliacao.sobras.length > 0 && (
+                    <div>
+                      <p className="font-medium text-amber-700">{conciliacao.sobras.length} pagamento(s) maiores que o saldo da conta. A diferença não é baixada (juros, multa ou outra conta?):</p>
+                      <Previa cab={["Cliente", "Nº", "Pago", "Sobra"]} linhas={conciliacao.sobras.slice(0, 8).map((x) => [contaPorId.get(x.contaId)!.cliente, x.item.numero || "—", moeda(x.item.valor), moeda(x.valor)])} />
+                    </div>
+                  )}
                   {conciliacao.naoIdentificados.length > 0 && (
                     <div>
                       <p className="font-medium text-amber-700">{conciliacao.naoIdentificados.length} recebimento(s) sem conta correspondente (confira e baixe manualmente):</p>
@@ -580,7 +617,7 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
                       ? `Depois da baixa, ${continuamVencidas.length} conta(s) vencidas até ${dataBR(fim || hojeISO())} continuam pendentes (${moeda(continuamVencidas.reduce((s, c) => s + saldo(c), 0))}) e ficam sinalizadas para cobrança.`
                       : "Nenhuma conta vencida fica pendente depois desta baixa."}
                   </p>
-                  <Button className="w-full" onClick={darBaixa} disabled={salvando || !conciliacao.baixas.length}>
+                  <Button className="w-full" onClick={darBaixa} disabled={salvando || !anteriores.data || !conciliacao.baixas.length}>
                     {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Dar baixa em {conciliacao.baixas.length} recebimento(s)
                   </Button>
                 </div>

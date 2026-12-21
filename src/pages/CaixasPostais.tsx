@@ -33,6 +33,8 @@ import {
 } from "@/components/ui/sheet";
 import { ExportButton } from "@/components/ExportButton";
 import { useToast } from "@/hooks/use-toast";
+import { FrequenciaAvisos } from "@/components/FrequenciaAvisos";
+import { textoDias, useAvisos } from "@/lib/avisos";
 import { format, addDays, differenceInDays } from "date-fns";
 import type { Tables } from "@/integrations/supabase/types";
 
@@ -99,6 +101,7 @@ function SortHeader({
 }
 
 export default function CaixasPostais() {
+  const { dias: diasAviso, etapas: etapasAviso } = useAvisos("caixa_postal");
   const { user, ownerUserId } = useAuth();
   const { toast } = useToast();
 
@@ -559,9 +562,7 @@ export default function CaixasPostais() {
             <Mail className="h-4 w-4 text-blue-500" />
             Rastreamento de Notificações por Email
           </CardTitle>
-          <p className="text-xs text-muted-foreground">
-            Alertas automáticos disparados 30, 15 e 7 dias antes do vencimento
-          </p>
+          <FrequenciaAvisos tipo="caixa_postal" />
         </CardHeader>
         <CardContent className="p-0">
           {emailNotificacoes.length === 0 ? (
@@ -1001,7 +1002,7 @@ export default function CaixasPostais() {
                 placeholder="responsavel@empresa.com.br"
               />
               <p className="text-xs text-muted-foreground">
-                Alertas automáticos serão enviados 30 dias antes do vencimento.
+                Alertas automáticos serão enviados {textoDias(diasAviso)} antes do vencimento.
               </p>
             </div>
 
@@ -1101,7 +1102,6 @@ export default function CaixasPostais() {
             const notifs = emailNotificacoes
               .filter(n => n.referencia_id === drawerCaixa.id)
               .sort((a, b) => new Date(a.enviado_em).getTime() - new Date(b.enviado_em).getTime());
-            const milestones = [30, 15, 7];
             return (
               <>
                 <SheetHeader className="mb-4">
@@ -1122,15 +1122,15 @@ export default function CaixasPostais() {
                   <div className="flex flex-col items-center justify-center py-12 text-muted-foreground gap-2">
                     <Mail className="h-10 w-10 opacity-20" />
                     <p className="text-sm">Nenhum alerta enviado ainda</p>
-                    <p className="text-xs text-center">Os alertas serão disparados automaticamente<br/>30, 15 e 7 dias antes do vencimento</p>
+                    <p className="text-xs text-center">Os alertas serão disparados automaticamente<br/>{textoDias(diasAviso)} antes do vencimento</p>
                   </div>
                 ) : (
                   <div className="relative">
                     {/* Linha vertical da timeline */}
                     <div className="absolute left-4 top-0 bottom-0 w-px bg-border" />
                     <div className="space-y-6 pl-10">
-                      {milestones.map(dias => {
-                        const n = notifs.find(x => x.dias_aviso <= dias && x.dias_aviso > (dias === 30 ? 15 : dias === 15 ? 7 : -1));
+                      {etapasAviso.map(({ etapa: dias, de, ate }) => {
+                        const n = notifs.find(x => x.dias_aviso >= de && x.dias_aviso <= ate);
                         return (
                           <div key={dias} className="relative">
                             {/* Círculo na timeline */}

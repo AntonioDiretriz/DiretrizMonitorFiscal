@@ -11,9 +11,10 @@ it("respeita a escolha de telas específicas", () => {
 });
 it("marcar e desmarcar módulo e tela", () => {
   const on = alternarModulo([], "relatorios");
-  expect(on).toEqual(["relatorios", "relatorios:analise"]);
+  expect(on).toEqual(["relatorios", "relatorios:analise", "relatorios:painel"]);
   expect(alternarModulo(on, "relatorios")).toEqual([]);
-  expect(alternarSubmodulo(on, "relatorios", "relatorios:analise")).toEqual([]);
+  expect(alternarSubmodulo(on, "relatorios", "relatorios:analise")).toEqual(["relatorios", "relatorios:painel"]);
+  expect(alternarSubmodulo(["relatorios", "relatorios:analise"], "relatorios", "relatorios:analise")).toEqual([]);
   expect(alternarSubmodulo([], "fiscal", "fiscal:confronto-xml").sort()).toEqual(["fiscal", "fiscal:confronto-xml"]);
   expect(expandirModulos(ALL_MODULE_IDS)).toHaveLength(ALL_MODULE_IDS.length);
 });

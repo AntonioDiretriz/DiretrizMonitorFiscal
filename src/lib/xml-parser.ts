@@ -1,4 +1,4 @@
-import type { XmlNfeData } from './xml-confront-types';
+import type { XmlItem, XmlNfeData } from './xml-confront-types';
 
 function getText(parent: Element | null, tag: string): string {
   if (!parent) return '';
@@ -25,6 +25,32 @@ function isXmlCancelada(doc: Document): boolean {
     if (tpEvento === '110111' && (cStat === '135' || cStat === '155')) return true;
   }
   return false;
+}
+
+const centavos = (v: number) => Math.round(v * 100) / 100;
+
+function lerItens(doc: Document): XmlItem[] {
+  const out: XmlItem[] = [];
+  for (const det of Array.from(doc.getElementsByTagName('det'))) {
+    const prod = det.getElementsByTagName('prod')[0];
+    if (!prod || getText(prod, 'indTot') === '0') continue; // não compõe o total da nota
+    const icms = det.getElementsByTagName('ICMS')[0] ?? null;
+    const ipi = det.getElementsByTagName('IPI')[0] ?? null;
+    const vProd = getNumber(prod, 'vProd');
+    out.push({
+      ncm: getText(prod, 'NCM'),
+      desc: getText(prod, 'xProd').slice(0, 80),
+      orig: getText(icms, 'orig'),
+      cfop: getText(prod, 'CFOP'),
+      un: getText(prod, 'uCom'),
+      q: getNumber(prod, 'qCom'),
+      prod: vProd,
+      custo: centavos(vProd - getNumber(prod, 'vDesc') + getNumber(prod, 'vFrete') + getNumber(prod, 'vSeg')
+        + getNumber(prod, 'vOutro') + getNumber(ipi, 'vIPI') + getNumber(icms, 'vICMSST') + getNumber(icms, 'vFCPST')),
+      icms: getNumber(icms, 'vICMS'),
+    });
+  }
+  return out;
 }
 
 export function parseXmlNfe(xmlString: string): XmlNfeData | null {
@@ -91,6 +117,12 @@ export function parseXmlNfe(xmlString: string): XmlNfeData | null {
       vDesc,
       vEscriturado: vProd > 0 ? vEscriturado : undefined,
       cancelada: isXmlCancelada(doc),
+      tpNF: getText(ide, 'tpNF'),
+      finNFe: getText(ide, 'finNFe'),
+      ufEmit: getText(emit, 'UF'),
+      ufDest: getText(dest, 'UF'),
+      xNomeDest: getText(dest, 'xNome'),
+      itens: lerItens(doc),
     };
 
   } catch {

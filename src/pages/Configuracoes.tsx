@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { FrequenciaAvisos } from "@/components/FrequenciaAvisos";
 
 export default function Configuracoes() {
   const { user } = useAuth();
@@ -93,6 +94,18 @@ export default function Configuracoes() {
             </div>
             <Button type="submit" disabled={loading}>{loading ? "Salvando..." : "Salvar"}</Button>
           </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Avisos de vencimento</CardTitle>
+          <CardDescription>Quantos dias antes do vencimento o e-mail é enviado</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {([["Certificados digitais", "certificado"], ["Certidões", "certidao"], ["Caixas postais", "caixa_postal"]] as const).map(([nome, tipo]) => (
+            <div key={tipo} className="space-y-1"><Label>{nome}</Label><FrequenciaAvisos tipo={tipo} /></div>
+          ))}
         </CardContent>
       </Card>
 

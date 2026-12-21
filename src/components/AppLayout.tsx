@@ -44,6 +44,7 @@ const TITULOS: [string, string][] = [
   ["/configuracao/obrigacoes", "Configuração de Obrigações"],
   ["/diagnostico-fiscal", "Diagnóstico Fiscal"],
   ["/relatorios", "Análise Gerencial"],
+  ["/painel-gerencial", "Painel Gerencial"],
   ["/departamentos", "Departamentos"],
   ["/comissao-esocial", "Análise da Folha"],
   ["/confronto-xml", "Confronto XML"],

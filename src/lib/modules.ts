@@ -114,7 +114,8 @@ export const MODULES: { id: ModuleId; label: string; url: string; icon: LucideIc
     icon: FileBarChart,
     description: "Análise gerencial de despesas, receitas e DRE",
     subModules: [
-      { id: "relatorios:analise", label: "Análise Gerencial" }
+      { id: "relatorios:analise", label: "Análise Gerencial" },
+      { id: "relatorios:painel", label: "Painel Gerencial (faturamento, financeiro e NCMs)" }
     ]
   },
 ];

@@ -103,6 +103,7 @@ export function AppSidebar() {
 
   const relatoriosItems = [
     { title: "Análise Gerencial", url: "/relatorios", icon: FileBarChart, moduleId: "relatorios:analise" },
+    { title: "Painel Gerencial", url: "/painel-gerencial", icon: BarChart2, moduleId: "relatorios:painel" },
   ].filter(item => temModulo(item.moduleId));
 
   const configItems = [
