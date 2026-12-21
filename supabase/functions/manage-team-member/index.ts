@@ -1,4 +1,4 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SUPABASE_URL              = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -293,13 +293,10 @@ Deno.serve(async (req) => {
         if (lErr || !l.user) throw new Error("Já existe uma conta com este e-mail e não foi possível usá-la.");
         const { data: uso } = await adminClient.from("usuarios_perfil").select("id")
           .or(`user_id.eq.${l.user.id},escritorio_owner_id.eq.${l.user.id}`).limit(1);
-        if (uso?.length) throw new Error("Este e-mail já é usado por outro membro ou escritório.");
+        const { data: empresas } = await adminClient.from("empresas").select("id").eq("user_id", l.user.id).limit(1);
+        if (uso?.length || empresas?.length) throw new Error("Este e-mail já é usado por outro membro ou escritório.");
         newUserId = l.user.id;
-        criado = false;
-        if (password) {
-          const { error: pwErr } = await adminClient.auth.admin.updateUserById(newUserId, { password, email_confirm: true });
-          if (pwErr) throw pwErr;
-        }
+        criado = false; // a conta já era da pessoa: a senha dela não muda, só o link por e-mail permite trocar
       } else {
         newUserId = authData.user.id;
       }
@@ -315,7 +312,7 @@ Deno.serve(async (req) => {
       }
 
       const nomeExibicao = nome || email.split("@")[0];
-      if (!password) {
+      if (!password || !criado) {
         const convite = await enviarConvite(adminClient, email, nomeExibicao);
         return new Response(JSON.stringify({ ok: true, user_id: newUserId, convite: true, ...convite }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -335,6 +332,14 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Senha e exclusão valem só para membro deste escritório: nunca para dono ou membro de outro
+    const soDesteEscritorio = async (uid: string) => {
+      const { data, error } = await adminClient.from("usuarios_perfil").select("user_id, escritorio_owner_id")
+        .or(`user_id.eq.${uid},escritorio_owner_id.eq.${uid}`);
+      return !error && !!data?.length && uid !== escritorio
+        && data.every((p) => p.user_id === uid && p.escritorio_owner_id === escritorio);
+    };
+
     // ── ATUALIZAR senha ───────────────────────────────────────────────────────
     if (action === "update_password") {
       const { member_auth_id } = body;
@@ -347,7 +352,7 @@ Deno.serve(async (req) => {
         .eq("escritorio_owner_id", escritorio)
         .maybeSingle();
 
-      if (perfilErr || !perfil) throw new Error("Membro não pertence ao seu escritório");
+      if (perfilErr || !perfil || !(await soDesteEscritorio(member_auth_id))) throw new Error("Membro não pertence ao seu escritório");
 
       const { error: pwErr } = await adminClient.auth.admin.updateUserById(
         member_auth_id,
@@ -394,7 +399,7 @@ Deno.serve(async (req) => {
         .eq("escritorio_owner_id", escritorio)
         .maybeSingle();
 
-      if (!perfilErr && perfil) {
+      if (!perfilErr && perfil && await soDesteEscritorio(member_auth_id)) {
         await adminClient.auth.admin.deleteUser(member_auth_id);
       }
 

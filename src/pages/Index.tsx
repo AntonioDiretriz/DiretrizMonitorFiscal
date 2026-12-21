@@ -275,11 +275,13 @@ export default function Index() {
           nome: s.nome,
           empresa_nome: s.empresas?.razao_social ?? null,
         },
-      }).then(() => {
-        // Marca como enviado neste ano
-        (supabase as any).from("socios")
+      }).then(async ({ error }) => {
+        if (error) { console.error("E-mail de aniversário:", error); return; }
+        // Marca como enviado neste ano (sem o await a gravação não acontece e o e-mail se repete)
+        const { error: erroMarca } = await (supabase as any).from("socios")
           .update({ ultimo_email_aniversario: hoje.toISOString().slice(0, 10) })
           .eq("id", s.id);
+        if (erroMarca) console.error("Marcar e-mail de aniversário:", erroMarca);
       });
     }
 

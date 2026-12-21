@@ -1130,7 +1130,7 @@ export default function CaixasPostais() {
                     <div className="absolute left-4 top-0 bottom-0 w-px bg-border" />
                     <div className="space-y-6 pl-10">
                       {milestones.map(dias => {
-                        const n = notifs.find(x => x.dias_aviso === dias);
+                        const n = notifs.find(x => x.dias_aviso <= dias && x.dias_aviso > (dias === 30 ? 15 : dias === 15 ? 7 : -1));
                         return (
                           <div key={dias} className="relative">
                             {/* Círculo na timeline */}

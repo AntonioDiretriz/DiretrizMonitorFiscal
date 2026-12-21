@@ -607,8 +607,8 @@ function GerarRotinasPerfilDialog({ open, onOpenChange, empresas, equipe }: Gera
             <Select value={responsavelId} onValueChange={setResponsavelId}>
               <SelectTrigger><SelectValue placeholder="Selecionar responsável" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="">— Nenhum —</SelectItem>
-                {equipe.filter(u => ["responsavel", "ambos"].includes(u.papel_rotinas ?? "")).map(u => (
+                <SelectItem value="_none">— Nenhum —</SelectItem>
+                {equipe.map(u => (
                   <SelectItem key={u.id} value={u.id}>{u.nome}</SelectItem>
                 ))}
               </SelectContent>
@@ -911,9 +911,9 @@ export default function Rotinas() {
       .select("id, razao_social, regime_tributario, atividade, possui_prolabore, possui_funcionario")
       .order("razao_social")
       .then(({ data }) => setEmpresas((data ?? []) as any[]));
-    supabase.from("usuarios_perfil").select("id, nome, papel_rotinas").eq("user_id", ownerUserId ?? user.id).order("nome")
+    supabase.from("usuarios_perfil").select("id, nome, papel_rotinas").eq("escritorio_owner_id", ownerUserId ?? user.id).order("nome")
       .then(({ data }) => setEquipe((data ?? []) as unknown as { id: string; nome: string; papel_rotinas?: string }[]));
-  }, [user]);
+  }, [user, ownerUserId]);
 
   // ── KPIs ──
   const hoje = new Date();

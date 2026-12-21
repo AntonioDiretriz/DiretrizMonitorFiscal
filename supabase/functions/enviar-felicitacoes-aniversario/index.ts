@@ -3,6 +3,8 @@
  * Envia email de parabéns ao sócio no seu aniversário.
  */
 
+import { createClient } from "npm:@supabase/supabase-js@2";
+
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
 
 const cors = {
@@ -17,6 +19,13 @@ Deno.serve(async (req) => {
     new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
   try {
+    // Só quem está logado envia e-mail em nome do escritório (a chave pública do site não basta)
+    const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
+    });
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) return json({ error: "Sessão expirada. Entre de novo na plataforma." }, 401);
+
     const { to_email, nome, empresa_nome } = await req.json();
     if (!to_email || !nome) return json({ error: "Parâmetros obrigatórios ausentes" }, 400);
 

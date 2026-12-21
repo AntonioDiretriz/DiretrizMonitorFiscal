@@ -1,23 +1,23 @@
 import { describe, it, expect } from "vitest";
-import { differenceInDays, parseISO } from "date-fns";
+import { differenceInCalendarDays, format, parseISO } from "date-fns";
 
 // Mirrors the production logic in Certidoes.tsx
 function getDiasRestantes(dataValidade: string | null): number | null {
   if (!dataValidade) return null;
-  return differenceInDays(parseISO(dataValidade), new Date());
+  return differenceInCalendarDays(parseISO(dataValidade), new Date());
 }
 
 // Mirrors the trigger logic in the SQL migration and auto_update_certidao_status()
 function computeStatus(dataValidade: string | null): "regular" | "vencendo" | "irregular" {
   if (!dataValidade) return "regular";
-  const dias = differenceInDays(parseISO(dataValidade), new Date());
+  const dias = differenceInCalendarDays(parseISO(dataValidade), new Date());
   if (dias < 0) return "irregular";
   if (dias <= 30) return "vencendo";
   return "regular";
 }
 
 function fmt(d: Date): string {
-  return d.toISOString().split("T")[0];
+  return format(d, "yyyy-MM-dd");
 }
 
 describe("getDiasRestantes", () => {

@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { differenceInDays, parseISO } from "date-fns";
+import { differenceInCalendarDays, format, parseISO } from "date-fns";
 
 // Mirrors the expiry display logic in Certificados.tsx
 function getStatusCertificado(dataVencimento: string | null): "vigente" | "vencendo" | "vencido" {
   if (!dataVencimento) return "vigente";
-  const dias = differenceInDays(parseISO(dataVencimento), new Date());
+  const dias = differenceInCalendarDays(parseISO(dataVencimento), new Date());
   if (dias < 0) return "vencido";
   if (dias <= 30) return "vencendo";
   return "vigente";
@@ -12,11 +12,11 @@ function getStatusCertificado(dataVencimento: string | null): "vigente" | "vence
 
 function getDiasParaVencer(dataVencimento: string | null): number | null {
   if (!dataVencimento) return null;
-  return differenceInDays(parseISO(dataVencimento), new Date());
+  return differenceInCalendarDays(parseISO(dataVencimento), new Date());
 }
 
 function fmt(d: Date): string {
-  return d.toISOString().split("T")[0];
+  return format(d, "yyyy-MM-dd");
 }
 
 describe("getStatusCertificado", () => {

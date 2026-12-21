@@ -76,7 +76,7 @@ export default function PainelTarefas() {
 
   useEffect(() => {
     if (!user || !isAdmin) return;
-    supabase.from("usuarios_perfil").select("id, nome").eq("user_id", ownerUserId ?? user.id).order("nome")
+    supabase.from("usuarios_perfil").select("id, nome").eq("escritorio_owner_id", ownerUserId ?? user.id).order("nome")
       .then(({ data }) => setEquipe((data ?? []) as { id: string; nome: string }[]));
   }, [user, isAdmin, ownerUserId]);
 

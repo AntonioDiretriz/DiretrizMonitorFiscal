@@ -11,7 +11,7 @@
  *   7. Se rotina não encontrada → salva em documentos_pendentes para baixa manual
  */
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SUPABASE_URL     = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -114,8 +114,21 @@ Deno.serve(async (req) => {
     let arquivo_url:  string;
     let user_id:      string;
 
+    // Escritório de quem age: o dono, ou o dono da equipe do membro
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const escritorioDe = async (uid: string): Promise<string> => {
+      const { data } = await supabase.from("usuarios_perfil").select("escritorio_owner_id")
+        .eq("user_id", uid).order("created_at").limit(1).maybeSingle();
+      return data?.escritorio_owner_id ?? uid;
+    };
+    const negar = () => new Response(JSON.stringify({ erro: "Não autorizado" }), {
+      status: 401, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+    });
+
     // Webhook de Storage
     if (body?.type === "INSERT" && body?.table === "objects") {
+      // O webhook do Storage precisa mandar a chave de serviço no Authorization
+      if (token !== SUPABASE_SERVICE) return negar();
       const record = body.record;
       if (record.bucket_id !== BUCKET_NAME) {
         return new Response(JSON.stringify({ skipped: true }), { status: 200 });
@@ -125,12 +138,16 @@ Deno.serve(async (req) => {
       if (!user_id) {
         return new Response(JSON.stringify({ erro: "user_id não encontrado" }), { status: 400 });
       }
+      user_id = await escritorioDe(user_id);
       const { data: { publicUrl } } = supabase.storage.from(BUCKET_NAME).getPublicUrl(arquivo_path);
       arquivo_url = publicUrl;
-    } else if (body?.arquivo_path && body?.user_id) {
-      arquivo_path = body.arquivo_path;
-      user_id      = body.user_id;
-      arquivo_url  = body.arquivo_url ?? supabase.storage.from(BUCKET_NAME).getPublicUrl(arquivo_path).data.publicUrl;
+    } else if (body?.arquivo_path) {
+      // Quem age vem da sessão e o arquivo vem do Storage, nunca do corpo da chamada
+      const { data: { user } } = await supabase.auth.getUser(token);
+      if (!user) return negar();
+      arquivo_path = String(body.arquivo_path);
+      user_id      = await escritorioDe(user.id);
+      arquivo_url  = supabase.storage.from(BUCKET_NAME).getPublicUrl(arquivo_path).data.publicUrl;
     } else {
       return new Response(JSON.stringify({ erro: "Payload inválido" }), { status: 400 });
     }

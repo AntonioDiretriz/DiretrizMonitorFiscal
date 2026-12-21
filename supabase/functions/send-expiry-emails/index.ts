@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { DIAS_DO_CICLO, etapaDoAviso, FAIXA_ETAPA, type Etapa } from "./etapas.ts";
 
 const RESEND_API_KEY            = Deno.env.get("RESEND_API_KEY");
 const SUPABASE_URL              = Deno.env.get("SUPABASE_URL")!;
@@ -31,10 +32,10 @@ async function criarNotificacao(params: {
 }
 
 // ── Envia email via Resend ────────────────────────────────────────────────
-async function sendEmail(to: string, subject: string, html: string) {
+async function enviarResend(to: string, subject: string, html: string): Promise<boolean> {
   if (!RESEND_API_KEY) {
     console.warn("RESEND_API_KEY not set — skipping email to", to);
-    return;
+    return false;
   }
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -53,6 +54,14 @@ async function sendEmail(to: string, subject: string, html: string) {
     const err = await res.text();
     console.error("Resend error:", err);
   }
+  return res.ok;
+}
+
+/** Envia e, se falhar, apaga o registro de "enviado" para tentar de novo no dia seguinte. */
+async function sendEmail(notifId: string, to: string, subject: string, html: string): Promise<boolean> {
+  const ok = await enviarResend(to, subject, html).catch((e) => { console.error("Resend:", e); return false; });
+  if (!ok) await supabase.from("email_notificacoes").delete().eq("id", notifId);
+  return ok;
 }
 
 // ── URL de rastreamento de abertura (pixel) ───────────────────────────────
@@ -95,29 +104,22 @@ serve(async () => {
   const todayStr = fmt(today);
   const maxDate  = new Date(today); maxDate.setDate(today.getDate() + 32);
 
-  const nivelPorDias = (dias: number) => dias <= 7 ? "critico" : dias <= 15 ? "urgente" : "aviso";
+  const nivelPorDias = (dias: number) => dias <= 7 ? "critico" : "aviso";
 
-  // Calcula dias restantes e tier (7, 15 ou 30)
-  function getTier(dateStr: string): { dias: number; tier: 7 | 15 | 30 } | null {
-    const venc = new Date(dateStr + "T12:00:00");
-    const diff = Math.round((venc.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    if (diff < 0 || diff > 31) return null;
-    if (diff <= 7)  return { dias: diff, tier: 7  };
-    if (diff <= 15) return { dias: diff, tier: 15 };
-    return { dias: diff, tier: 30 };
-  }
+  const getTier = (dateStr: string) => etapaDoAviso(todayStr, dateStr);
 
-  // Verifica se já enviamos notificação para este item neste tier nos últimos dias
-  async function jaEnviou(referenciaId: string, tier: number): Promise<boolean> {
-    const janela = new Date(today); janela.setDate(today.getDate() - (tier === 7 ? 5 : 9));
-    const { data } = await supabase
+  // Já saiu aviso desta etapa no ciclo atual? Em erro de leitura, não arrisca repetir o e-mail.
+  async function jaEnviou(referenciaId: string, tier: Etapa): Promise<boolean> {
+    const janela = new Date(today); janela.setDate(today.getDate() - DIAS_DO_CICLO);
+    const { data, error } = await supabase
       .from("email_notificacoes")
       .select("id")
       .eq("referencia_id", referenciaId)
-      .gte("dias_aviso", tier - 4)
-      .lte("dias_aviso", tier + 4)
+      .gte("dias_aviso", FAIXA_ETAPA[tier].de)
+      .lte("dias_aviso", FAIXA_ETAPA[tier].ate)
       .gte("enviado_em", janela.toISOString())
       .limit(1);
+    if (error) { console.error("jaEnviou:", error); return true; }
     return (data?.length ?? 0) > 0;
   }
 
@@ -145,7 +147,7 @@ serve(async () => {
     });
     if (!notifId) continue;
 
-    await sendEmail(email, assunto, emailBase(
+    const enviado = await sendEmail(notifId, email, assunto, emailBase(
       `Certidão vencendo em ${dias} dias`,
       `<p>Olá,</p>
        <p>A certidão <strong>${cert.tipo.replace(/_/g, " ").toUpperCase()}</strong> da empresa
@@ -153,6 +155,7 @@ serve(async () => {
        <p>Acesse o sistema para acompanhar a renovação.</p>`,
       notifId
     ));
+    if (!enviado) continue;
 
     await supabase.from("alertas").insert({
       user_id: cert.user_id, empresa_id: cert.empresa_id, certidao_id: cert.id,
@@ -186,7 +189,7 @@ serve(async () => {
     });
     if (!notifId) continue;
 
-    await sendEmail(cert.email_cliente, assunto, emailBase(
+    const enviado = await sendEmail(notifId, cert.email_cliente, assunto, emailBase(
       `Certificado Digital vencendo em ${dias} dias`,
       `<p>Olá,</p>
        <p>O <strong>Certificado Digital ${cert.tipo}</strong> da empresa
@@ -196,6 +199,7 @@ serve(async () => {
       notifId,
       { label: "Falar no WhatsApp", url: `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(waMsg)}` }
     ));
+    if (!enviado) continue;
 
     await supabase.from("alertas").insert({
       user_id: cert.user_id, empresa_id: cert.empresa_id ?? null,
@@ -229,7 +233,7 @@ serve(async () => {
         assunto, dias_aviso: dias,
       });
       if (notifId) {
-        await sendEmail(caixa.email_responsavel, assunto, emailBase(
+        await sendEmail(notifId, caixa.email_responsavel, assunto, emailBase(
           `Caixa Postal vencendo em ${dias} dias`,
           `<p>Olá,</p>
            <p>O contrato da <strong>Caixa Postal nº ${caixa.numero}</strong> da empresa
@@ -279,7 +283,7 @@ serve(async () => {
         destinatario_email: email, assunto, dias_aviso: dias,
       });
       if (notifId) {
-        await sendEmail(email, assunto, emailBase(
+        await sendEmail(notifId, email, assunto, emailBase(
           `Conta a pagar vencendo em ${dias} dias`,
           `<p>Olá,</p>
            <p>A conta a pagar para <strong>${conta.fornecedor}</strong>
