@@ -17,6 +17,12 @@ const SUPABASE_URL     = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const BUCKET_NAME      = "obrigacoes-docs";
 
+// Sem estes cabeçalhos em todas as respostas o navegador bloqueia a chamada feita pelas telas
+const cors = {
+  "Access-Control-Allow-Origin":  "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+
 // ── Extrai texto bruto de PDF (funciona para PDFs text-based do governo) ──────
 function extractTextFromPdfBytes(bytes: Uint8Array): string {
   try {
@@ -100,10 +106,7 @@ function parseConventionPath(path: string): boolean {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: {
-      "Access-Control-Allow-Origin":  "*",
-      "Access-Control-Allow-Headers": "authorization, content-type",
-    }});
+    return new Response("ok", { headers: cors });
   }
 
   try {
@@ -122,7 +125,7 @@ Deno.serve(async (req) => {
       return data?.escritorio_owner_id ?? uid;
     };
     const negar = () => new Response(JSON.stringify({ erro: "Não autorizado" }), {
-      status: 401, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+      status: 401, headers: { ...cors, "Content-Type": "application/json" },
     });
 
     // Webhook de Storage
@@ -131,12 +134,12 @@ Deno.serve(async (req) => {
       if (token !== SUPABASE_SERVICE) return negar();
       const record = body.record;
       if (record.bucket_id !== BUCKET_NAME) {
-        return new Response(JSON.stringify({ skipped: true }), { status: 200 });
+        return new Response(JSON.stringify({ skipped: true }), { status: 200, headers: cors });
       }
       arquivo_path = record.name;
       user_id = record.owner ?? record.metadata?.user_id;
       if (!user_id) {
-        return new Response(JSON.stringify({ erro: "user_id não encontrado" }), { status: 400 });
+        return new Response(JSON.stringify({ erro: "user_id não encontrado" }), { status: 400, headers: cors });
       }
       user_id = await escritorioDe(user_id);
       const { data: { publicUrl } } = supabase.storage.from(BUCKET_NAME).getPublicUrl(arquivo_path);
@@ -149,7 +152,7 @@ Deno.serve(async (req) => {
       user_id      = await escritorioDe(user.id);
       arquivo_url  = supabase.storage.from(BUCKET_NAME).getPublicUrl(arquivo_path).data.publicUrl;
     } else {
-      return new Response(JSON.stringify({ erro: "Payload inválido" }), { status: 400 });
+      return new Response(JSON.stringify({ erro: "Payload inválido" }), { status: 400, headers: cors });
     }
 
     // Registra no log
@@ -169,7 +172,7 @@ Deno.serve(async (req) => {
       });
       if (!error && (data as any)?.ok) {
         console.log("Processado via path:", data);
-        return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify(data), { status: 200, headers: { ...cors, "Content-Type": "application/json" } });
       }
       console.log("Path não resolveu rotina, tentando detecção por conteúdo...");
     }
@@ -206,7 +209,7 @@ Deno.serve(async (req) => {
       });
       if (!error && (data as any)?.ok) {
         console.log("Processado via detecção de conteúdo:", data);
-        return new Response(JSON.stringify({ ...data, metodo: "conteudo" }), { status: 200, headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify({ ...data, metodo: "conteudo" }), { status: 200, headers: { ...cors, "Content-Type": "application/json" } });
       }
     }
 
@@ -238,13 +241,13 @@ Deno.serve(async (req) => {
       competencia_detectada,
       tipo_detectado,
       mensagem: "Documento adicionado a fila de pendentes para baixa manual",
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }), { status: 200, headers: { ...cors, "Content-Type": "application/json" } });
 
   } catch (err: any) {
     console.error("Erro na edge function:", err);
     return new Response(JSON.stringify({ erro: err.message }), {
       status: 500,
-      headers: { "Content-Type": "application/json" },
+      headers: { ...cors, "Content-Type": "application/json" },
     });
   }
 });
