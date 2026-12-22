@@ -19,6 +19,8 @@ import {
   type PlanilhaLida,
 } from "@/lib/dp/folha";
 import { buscarContato, salvarContato } from "@/lib/dp/contato";
+import { ImportarPlanilhaLivre, type ImportacaoLivre } from "@/components/dp/ImportarPlanilhaLivre";
+import { modeloParaSalvar } from "@/lib/dp/modelo-importacao";
 
 type Competencia = {
   id: string; empresa_id: string; competencia: string; departamento: string; status: string; created_at: string;
@@ -527,7 +529,7 @@ function CompetenciaDoGrupo({ grupo, onClose, modulo, empresas, competencias }: 
   );
 }
 
-type Origem = "copiar" | "branco" | "excel" | "relacao";
+type Origem = "copiar" | "branco" | "excel" | "relacao" | "livre";
 
 function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresas, competencias, onCriada }: {
   aberta: boolean; onOpenChange: (o: boolean) => void; modulo: ModuloFolha; empresaInicial?: string;
@@ -541,6 +543,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   const [setor, setSetor] = useState("");
   const [origem, setOrigem] = useState<Origem>("copiar");
   const [arquivo, setArquivo] = useState<File | null>(null);
+  const [livre, setLivre] = useState<ImportacaoLivre | null>(null);
   const [salvando, setSalvando] = useState(false);
   // E-mail do responsável/gestor no cliente (cadastro por empresa + setor)
   const setorNorm = setor.trim().toUpperCase();
@@ -586,7 +589,8 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
   async function criar() {
     if (!empresaId) { toast.error("Selecione a empresa."); return; }
     if (!competenciaValida(comp)) { toast.error("Competência inválida. Use MM/AAAA."); return; }
-    if ((origem === "excel" || origem === "relacao") && !arquivo) { toast.error("Selecione o arquivo."); return; }
+    if ((origem === "excel" || origem === "relacao" || origem === "livre") && !arquivo) { toast.error("Selecione o arquivo."); return; }
+    if (origem === "livre" && !livre?.planilha) { toast.error(livre?.problemas[0] ?? "Aguarde a leitura da planilha."); return; }
     if (listaEmails(emailAtual).invalidos.length) { toast.error("E-mail do gestor inválido", { description: listaEmails(emailAtual).invalidos.join(", ") }); return; }
     setSalvando(true);
     try {
@@ -601,6 +605,8 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
           relacao = (await lerRelacao(arquivo)).funcionarios;
           if (!relacao.length) throw new Error("Não reconheci a planilha. Use o modelo “Relação de valores para folha” ou uma relação com as colunas Código e Nome.");
         }
+      } else if (origem === "livre") {
+        planilha = livre!.planilha;
       } else if (origem === "relacao" && arquivo) {
         relacao = (await lerRelacao(arquivo)).funcionarios;
         if (!relacao.length) throw new Error("Nenhum funcionário encontrado no arquivo. Use a Relação de Empregados, o Extrato/Folha Mensal ou os Movimentos exportados do Domínio (PDF ou Excel).");
@@ -636,6 +642,14 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
           if (emp && !emp.codigo_dominio) await db.from("empresas").update({ codigo_dominio: p.codigoEmpresa }).eq("id", empresaId);
         }
         toast.success(`Importado: ${p.funcionarios.length} funcionários e ${p.rubricas.length} rubricas`);
+        // Guarda a regra de colunas para a próxima planilha desta empresa/setor
+        if (origem === "livre" && livre?.salvarRegra && livre.modelo) {
+          const { error: errRegra } = await db.from("dp_folha_modelos_importacao").upsert(
+            { escritorio_id: ownerUserId, empresa_id: empresaId, modulo, departamento: setorNorm, ...modeloParaSalvar(livre.modelo) },
+            { onConflict: "empresa_id,modulo,departamento" },
+          );
+          if (errRegra) toast.warning("Competência criada, mas a regra não foi salva", { description: errRegra.message });
+        }
       } else if (relacao) {
         // Funcionários da relação; as rubricas vêm da competência anterior (ou VR padrão)
         if (ultima) {
@@ -669,7 +683,7 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
 
   return (
     <Dialog open={aberta} onOpenChange={abrir}>
-      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+      <DialogContent className={`max-h-[90vh] overflow-y-auto ${origem === "livre" ? "max-w-3xl" : "max-w-lg"}`}>
         <DialogHeader><DialogTitle>Nova competência — {modulo === "vr" ? "VR" : "Variáveis"}</DialogTitle></DialogHeader>
         <div className="space-y-4">
           <div className="space-y-1.5">
@@ -713,12 +727,19 @@ function NovaCompetencia({ aberta, onOpenChange, modulo, empresaInicial, empresa
                 <SelectItem value="branco">Planilha em branco</SelectItem>
                 <SelectItem value="relacao">Importar relação de funcionários do Domínio (PDF ou Excel)</SelectItem>
                 <SelectItem value="excel">Importar planilha “Relação de valores para folha” (Excel)</SelectItem>
+                <SelectItem value="livre">Importar planilha do cliente, escolhendo as colunas (Excel)</SelectItem>
               </SelectContent>
             </Select>
           </div>
-          {(origem === "excel" || origem === "relacao") && (
+          {(origem === "excel" || origem === "relacao" || origem === "livre") && (
             <div className="space-y-1">
-              <Input type="file" accept={origem === "excel" ? ".xls,.xlsx,.csv" : ".pdf,application/pdf,.xls,.xlsx,.csv"} onChange={(e) => setArquivo(e.target.files?.[0] ?? null)} />
+              <Input type="file" accept={origem === "relacao" ? ".pdf,application/pdf,.xls,.xlsx,.csv" : ".xls,.xlsx,.csv"} onChange={(e) => { setArquivo(e.target.files?.[0] ?? null); setLivre(null); }} />
+              {origem === "livre" && !arquivo && (
+                <p className="text-xs text-muted-foreground">A planilha pode vir do jeito que o cliente manda: você diz o que é cada coluna e a regra fica salva para esta empresa.</p>
+              )}
+              {origem === "livre" && arquivo && (
+                <ImportarPlanilhaLivre arquivo={arquivo} modulo={modulo} empresaId={empresaId} departamento={setorNorm} onChange={setLivre} />
+              )}
               {origem === "relacao" && (
                 <p className="text-xs text-muted-foreground">
                   Serve a Relação de Empregados, o Extrato/Folha Mensal ou os Movimentos de uma rubrica (VR, VT…), exportados do Domínio em PDF ou Excel.

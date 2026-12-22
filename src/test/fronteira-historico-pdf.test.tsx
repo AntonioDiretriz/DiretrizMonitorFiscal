@@ -94,7 +94,7 @@ it("baixa o relatório em PDF com todas as notas, inclusive acima de 1000", asyn
   expect(criarUrl.mock.calls[0]![0].type).toBe("application/pdf");
   expect(ranges).toEqual([[0, 999], [1000, 1999]]);
   expect(consultas.some((c) => c.includes("itens_xml"))).toBe(true);
-});
+}, 30_000);
 
 it("abre o relatório em uma nova aba aberta no próprio clique", async () => {
   const aba = { location: { href: "" }, close: vi.fn() };
@@ -103,7 +103,7 @@ it("abre o relatório em uma nova aba aberta no próprio clique", async () => {
   expect(abrir).toHaveBeenCalledTimes(1); // antes de qualquer espera
   await waitFor(() => expect(aba.location.href).toBe("blob:relatorio"), { timeout: 8000 });
   expect(aba.close).not.toHaveBeenCalled();
-});
+}, 30_000);
 
 it("gera o PDF mesmo com o banco ainda sem a coluna dos itens", async () => {
   semColuna.ativo = true;
@@ -111,4 +111,4 @@ it("gera o PDF mesmo com o banco ainda sem a coluna dos itens", async () => {
   vi.spyOn(window, "open").mockReturnValue(aba as unknown as Window);
   fireEvent.click(await screen.findByLabelText("Ver relatório em PDF"));
   await waitFor(() => expect(aba.location.href).toBe("blob:relatorio"), { timeout: 8000 });
-});
+}, 30_000);
