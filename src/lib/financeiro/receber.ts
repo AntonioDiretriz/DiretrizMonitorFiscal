@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx";
 
 // ───────────── Contas a receber: importação do faturamento e baixa automática ─────────────
-// 1. O relatório de faturamento do mês (Excel/CSV) vira contas a receber.
+// 1. O relatório de faturamento do mês (Excel, CSV ou PDF) vira contas a receber.
 // 2. O relatório de recebimentos de um período dá baixa automática no que bater.
 // 3. O que continua em aberto e já venceu fica sinalizado para cobrança.
 
@@ -115,6 +115,8 @@ export function acharCabecalho(rows: unknown[][]) {
 }
 
 export async function lerTabela(file: File): Promise<unknown[][]> {
+  // PDF: lido como tabela pela posição dos textos (receber-pdf.ts)
+  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) return (await import("./receber-pdf")).lerTabelaPdf(file);
   const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true });
   const ws = wb.Sheets[wb.SheetNames[0]];
   return XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: "" });

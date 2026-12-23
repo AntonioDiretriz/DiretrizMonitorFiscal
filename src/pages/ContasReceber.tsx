@@ -246,7 +246,7 @@ export default function ContasReceber() {
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
       ) : lista.length === 0 ? (
         <Card><CardContent className="p-12 text-center text-sm text-muted-foreground">
-          Nenhuma conta a receber ainda. Clique em <b>Importar faturamento</b> e escolha o relatório do mês (Excel ou CSV).
+          Nenhuma conta a receber ainda. Clique em <b>Importar faturamento</b> e escolha o relatório do mês (Excel, CSV ou PDF).
         </CardContent></Card>
       ) : (
         <Card className="overflow-hidden">
@@ -527,8 +527,8 @@ function Importar({ tipo, onClose, contas, ownerUserId, onFeito }: {
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label>{fat ? "Relatório de faturamento" : "Relatório de recebimentos"} (Excel ou CSV)</Label>
-            <Input type="file" accept=".xls,.xlsx,.csv" onChange={(e) => escolher(e.target.files?.[0] ?? null)} />
+            <Label>{fat ? "Relatório de faturamento" : "Relatório de recebimentos"} (Excel, CSV ou PDF)</Label>
+            <Input type="file" accept=".xls,.xlsx,.csv,.pdf,application/pdf" onChange={(e) => escolher(e.target.files?.[0] ?? null)} />
             <p className="text-xs text-muted-foreground">
               {fat
                 ? "Uma linha por cliente/nota, com pelo menos cliente e valor. As colunas são reconhecidas pelo cabeçalho; confira abaixo."
