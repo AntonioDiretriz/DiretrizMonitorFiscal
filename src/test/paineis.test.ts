@@ -28,6 +28,23 @@ describe("financeiro", () => {
     expect(r.atraso.map((a) => a.valor)).toEqual([100, 0, 60, 0]);
     expect(r.meses[11]).toMatchObject({ entrou: 100, saiu: 70 });
     expect(r.devedores).toEqual([{ cliente: "X", valor: 160, contas: 2, dias: 81 }]);
+    // Já venceram: a de 10/12 (0 pago), a de 01/10 (40 de 100) e a de 10/12 recebida (100) → 140 de 300
+    expect([r.adimplencia, r.inadimplencia, r.emAtrasoAno, r.contasVencidas, r.contasPagas]).toEqual([46.67, 53.33, 160, 3, 1]);
+    // 4 contas do mesmo cliente no mesmo mês: um cliente-mês de R$ 400
+    expect([r.ticketMedio, r.clientesAno]).toEqual([400, 1]);
+  });
+
+  it("adimplência ignora contas a vencer e o que foi pago a mais; ticket por cliente e mês", () => {
+    const c = (o: object) => ({ cliente: "A", documento: null, competencia: "01/2026", data_vencimento: "2026-01-10", valor: 100, valor_recebido: 0, data_recebimento: null, status: "aberto", ...o });
+    const r = resumirFinanceiro([
+      c({ valor_recebido: 150, status: "recebido" }),           // pago a mais conta só 100
+      c({ cliente: "B", competencia: "02/2026", valor: 300 }), // vencida, nada pago
+      c({ competencia: "12/2026", data_vencimento: "2026-12-30", valor: 200 }), // ainda no prazo
+      c({ competencia: "12/2025", data_vencimento: "2025-12-10", valor: 999 }), // outro ano
+    ], [], 2026, "2026-12-21");
+    expect([r.adimplencia, r.inadimplencia, r.contasVencidas, r.contasPagas]).toEqual([25, 75, 2, 1]);
+    expect([r.ticketMedio, r.clientesAno]).toEqual([200, 2]); // 600 em 3 cliente-mês
+    expect(resumirFinanceiro([], [], 2026, "2026-12-21")).toMatchObject({ adimplencia: null, inadimplencia: null, ticketMedio: null });
   });
 });
 

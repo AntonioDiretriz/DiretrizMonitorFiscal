@@ -371,6 +371,8 @@ const EMPTY_FORM = {
   contribuinte_icms: false,
   // financeiro / integração Domínio
   codigo_dominio: "", plano_contas_dominio: "", codigo_contabil: "", grupo_economico: "",
+  // Departamento Pessoal: a empresa aparece em Variáveis da Folha / VR
+  dp_variaveis: false, dp_vr: false,
   // monitoramento — responsáveis por departamento
   responsavel_fiscal_id:   "",
   responsavel_contabil_id: "",
@@ -715,6 +717,8 @@ export default function Empresas() {
       contribuinte_icms:    e.contribuinte_icms ?? false,
       codigo_dominio:       e.codigo_dominio       || "",
       grupo_economico:      e.grupo_economico      || "",
+      dp_variaveis:         e.dp_variaveis ?? false,
+      dp_vr:                e.dp_vr        ?? false,
       plano_contas_dominio: e.plano_contas_dominio || "",
       codigo_contabil:      e.codigo_contabil      || "",
       responsavel_fiscal_id:   e.responsavel_fiscal_id   || "",
@@ -755,7 +759,7 @@ export default function Empresas() {
       ? `(${form.telefone_ddd}) ${formatPhone(form.telefone_numero)}`
       : null;
 
-    const payload: Record<string, any> = {
+    let payload: Record<string, any> = {
       user_id:             ownerUserId!,
       cnpj:                currentCnpj,
       razao_social:        form.razao_social.trim(),
@@ -773,6 +777,8 @@ export default function Empresas() {
       inscricao_estadual:   form.isento_ie ? "ISENTO" : form.inscricao_estadual.trim() || null,
       codigo_dominio:       form.codigo_dominio.trim()       || null,
       grupo_economico:      form.grupo_economico.trim().toUpperCase() || null,
+      dp_variaveis:         form.dp_variaveis,
+      dp_vr:                form.dp_vr,
       plano_contas_dominio: form.plano_contas_dominio.trim() || null,
       codigo_contabil:      form.codigo_contabil.trim()      || null,
       atividade:            form.atividade,
@@ -798,6 +804,13 @@ export default function Empresas() {
     };
 
     let { data: saved, error } = await save(payload);
+
+    // Banco ainda sem as marcações de Variáveis/VR: salva o resto
+    if (error?.message && ["dp_variaveis", "dp_vr"].some(c => error!.message.includes(c))) {
+      const { dp_variaveis: _dv, dp_vr: _dr, ...base } = payload;
+      payload = base;
+      ({ data: saved, error } = await save(payload));
+    }
 
     if (error?.message && ["cep","logradouro","numero","complemento","bairro"].some(c => error!.message.includes(c))) {
       const { cep: _c, logradouro: _l, numero: _n, complemento: _co, bairro: _b, ...base } = payload;
@@ -1157,6 +1170,21 @@ export default function Empresas() {
                         {[...new Set(empresas.map(x => (x as any).grupo_economico).filter(Boolean))].sort().map(g => <option key={g} value={g} />)}
                       </datalist>
                       <p className="text-xs text-muted-foreground">Empresas do mesmo grupo ficam juntas numa pasta em VR e Variáveis da Folha.</p>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Departamento Pessoal</Label>
+                      <div className="flex flex-wrap gap-x-6 gap-y-2">
+                        <label className="flex items-center gap-2 text-sm">
+                          <Checkbox id="dp_variaveis" checked={form.dp_variaveis} onCheckedChange={v => setForm(p => ({ ...p, dp_variaveis: v === true }))} />
+                          Lança Variáveis da Folha
+                        </label>
+                        <label className="flex items-center gap-2 text-sm">
+                          <Checkbox id="dp_vr" checked={form.dp_vr} onCheckedChange={v => setForm(p => ({ ...p, dp_vr: v === true }))} />
+                          Lança VR
+                        </label>
+                      </div>
+                      <p className="text-xs text-muted-foreground">As telas de Variáveis da Folha e VR mostram só as empresas marcadas.</p>
                     </div>
 
                     <PerfilTributarioSelector form={form} setForm={setForm} />

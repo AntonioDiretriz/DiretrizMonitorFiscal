@@ -59,10 +59,26 @@ export function resumirFinanceiro(receber: Receber[], pagar: Pagar[], ano: numbe
   const atraso = FAIXAS.map(([faixa]) => ({ faixa: faixa as string, valor: 0, contas: 0 }));
   const devedores = new Map<string, { cliente: string; valor: number; contas: number; dias: number }>();
   let aVencer = 0;
+  // Adimplência do ano: das contas do ano que já venceram, quanto foi pago
+  let devidoVencido = 0, pagoVencido = 0, contasVencidas = 0, contasPagas = 0;
+  // Ticket médio: faturado do ano por cliente por mês
+  const clienteMes = new Set<string>(), clientesAno = new Set<string>();
   for (const c of receber) {
     const valor = Number(c.valor), recebido = Number(c.valor_recebido);
-    const i = idx(mesDaConta(c));
-    if (i >= 0) { meses[i].faturado += valor; meses[i].recebidoDoMes += recebido; }
+    const mesConta = mesDaConta(c);
+    const i = idx(mesConta);
+    if (i >= 0) {
+      meses[i].faturado += valor; meses[i].recebidoDoMes += recebido;
+      const k = c.documento || c.cliente.toUpperCase();
+      clienteMes.add(`${k}|${mesConta}`);
+      clientesAno.add(k);
+      if (c.data_vencimento < hoje && valor > 0) {
+        devidoVencido += valor;
+        pagoVencido += Math.min(recebido, valor);
+        contasVencidas++;
+        if (c.status === "recebido" || recebido >= valor - 0.005) contasPagas++;
+      }
+    }
     const e = idx(c.data_recebimento);
     if (e >= 0) meses[e].entrou += recebido;
     const saldo = r2(valor - recebido);
@@ -97,6 +113,13 @@ export function resumirFinanceiro(receber: Receber[], pagar: Pagar[], ano: numbe
     faturado: r2(meses.reduce((s, m) => s + m.faturado, 0)), recebido: r2(meses.reduce((s, m) => s + m.recebidoDoMes, 0)),
     aVencer: r2(aVencer), vencido: r2(atraso.reduce((s, a) => s + a.valor, 0)),
     aPagar: r2(aPagar), pagarVencido: r2(pagarVencido),
+    /** % pago das contas do ano já vencidas (null se nenhuma venceu ainda). */
+    adimplencia: devidoVencido > 0 ? r2((pagoVencido / devidoVencido) * 100) : null,
+    inadimplencia: devidoVencido > 0 ? r2(100 - (pagoVencido / devidoVencido) * 100) : null,
+    emAtrasoAno: r2(devidoVencido - pagoVencido),
+    contasVencidas, contasPagas,
+    ticketMedio: clienteMes.size ? r2(meses.reduce((s, m) => s + m.faturado, 0) / clienteMes.size) : null,
+    clientesAno: clientesAno.size,
   };
 }
 

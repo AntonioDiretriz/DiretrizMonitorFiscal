@@ -45,6 +45,16 @@ export function PainelFinanceiro({ ano }: { ano: number }) {
         </>}
         {verPagar && <Indicador titulo="Contas a pagar em aberto" valor={moeda(r.aPagar)} detalhe={r.pagarVencido ? `${moeda(r.pagarVencido)} já vencido` : "Nada vencido"} />}
       </div>
+      {verReceber && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Indicador titulo={`Adimplência em ${ano}`} valor={r.adimplencia == null ? "—" : `${numero(r.adimplencia, 1)}%`}
+            detalhe={r.adimplencia == null ? "Nenhuma conta do ano venceu ainda" : `Pago das contas já vencidas · ${r.contasPagas} de ${r.contasVencidas} contas`} />
+          <Indicador titulo={`Inadimplência em ${ano}`} valor={r.inadimplencia == null ? "—" : `${numero(r.inadimplencia, 1)}%`}
+            detalhe={r.inadimplencia == null ? "Nenhuma conta do ano venceu ainda" : `${moeda(r.emAtrasoAno)} vencido sem pagar`} />
+          <Indicador titulo="Ticket médio" valor={r.ticketMedio == null ? "—" : moeda(r.ticketMedio)}
+            detalhe={r.ticketMedio == null ? `Nada faturado em ${ano}` : `Por cliente por mês · ${r.clientesAno} cliente(s) em ${ano}`} />
+        </div>
+      )}
       <div className="grid gap-4 lg:grid-cols-2">
         {verReceber && (
           <Quadro titulo="Faturado x recebido" sub="Quanto do faturamento de cada mês já foi pago">

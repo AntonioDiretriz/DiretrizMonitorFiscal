@@ -31,7 +31,12 @@ type Competencia = {
 const ordenar = (a: Competencia, b: Competencia) =>
   chaveCompetencia(b.competencia).localeCompare(chaveCompetencia(a.competencia)) || a.departamento.localeCompare(b.departamento);
 const rotulo = (c: Pick<Competencia, "competencia" | "departamento">) => c.departamento ? `${c.competencia} · ${c.departamento}` : c.competencia;
-type EmpresaDP = { id: string; razao_social: string; cnpj: string; codigo_dominio: string | null; grupo_economico: string | null };
+type EmpresaDP = {
+  id: string; razao_social: string; cnpj: string; codigo_dominio: string | null; grupo_economico: string | null;
+  /** Marcação do cadastro: a empresa lança Variáveis da Folha / VR. */
+  dp_variaveis?: boolean | null; dp_vr?: boolean | null;
+};
+const CAMPO_FLAG = { variaveis: "dp_variaveis", vr: "dp_vr" } as const;
 const SEM_GRUPO = "Sem grupo econômico";
 const MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 const anoDe = (c: string) => (competenciaValida(c) ? c.slice(3) : "");
@@ -56,7 +61,14 @@ function useEmpresasDP() {
   return useQuery({
     queryKey: ["dp-empresas"],
     queryFn: async () => {
-      const { data, error } = await db.from("empresas").select("id, razao_social, cnpj, codigo_dominio, grupo_economico").eq("ativa", true).order("razao_social");
+      const base = "id, razao_social, cnpj, codigo_dominio, grupo_economico";
+      const comFlags = await db.from("empresas").select(`${base}, dp_variaveis, dp_vr`).eq("ativa", true).order("razao_social");
+      let data: unknown[] | null = comFlags.data, error = comFlags.error;
+      // Banco ainda sem as marcações de Variáveis/VR: segue sem o filtro
+      if (error && /dp_variaveis|dp_vr/.test(error.message ?? "")) {
+        const semFlags = await db.from("empresas").select(base).eq("ativa", true).order("razao_social");
+        data = semFlags.data; error = semFlags.error;
+      }
       if (error) throw error;
       return (data ?? []) as EmpresaDP[];
     },
@@ -75,6 +87,13 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
   const { isAdmin, user } = useAuth();
   const empresas = useEmpresasDP();
   const { titulo, descricao, icon: Icon } = TEXTOS[modulo];
+  // Empresas marcadas no cadastro para este módulo. Sem nenhuma marcada, a tela mostra todas (como antes).
+  const flag = CAMPO_FLAG[modulo];
+  const marcadas = useMemo(() => (empresas.data ?? []).filter((e) => e[flag]), [empresas.data, flag]);
+  const [soMarcadas, setSoMarcadas] = useState(true);
+  const [marcarAberto, setMarcarAberto] = useState(false);
+  const filtrandoMarcadas = soMarcadas && marcadas.length > 0;
+  const empresasDaTela = filtrandoMarcadas ? marcadas : (empresas.data ?? []);
 
   const comps = useQuery({
     queryKey: ["dp-competencias", modulo],
@@ -106,11 +125,13 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
     const porEmpresa = new Map<string, Competencia[]>();
     for (const c of visiveis) porEmpresa.set(c.empresa_id, [...(porEmpresa.get(c.empresa_id) ?? []), c]);
     const t = busca.trim().toLowerCase();
-    return (empresas.data ?? [])
-      .filter((e) => porEmpresa.has(e.id))
+    const filtrandoComp = ano !== "todos" || mes !== "todos" || responsavel !== "todas";
+    return empresasDaTela
+      // Só marcadas: aparecem mesmo sem competência ainda (para criar a primeira)
+      .filter((e) => porEmpresa.has(e.id) || (filtrandoMarcadas && !filtrandoComp))
       .filter((e) => !t || e.razao_social.toLowerCase().includes(t) || e.cnpj.includes(t) || nomeGrupo(e).toLowerCase().includes(t))
-      .map((e) => ({ empresa: e, comps: [...porEmpresa.get(e.id)!].sort(ordenar) }));
-  }, [visiveis, empresas.data, busca]);
+      .map((e) => ({ empresa: e, comps: [...(porEmpresa.get(e.id) ?? [])].sort(ordenar) }));
+  }, [visiveis, empresasDaTela, filtrandoMarcadas, busca, ano, mes, responsavel]);
 
   /** Pastas por grupo econômico (as sem grupo ficam por último). */
   const pastas = useMemo(() => {
@@ -181,7 +202,21 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
         {filtrandoPeriodo && (
           <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => { setAno("todos"); setMes("todos"); }}>Limpar período</Button>
         )}
+        <div className="flex items-center gap-3 sm:ml-auto">
+          {marcadas.length > 0 && (
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={soMarcadas} onCheckedChange={(v) => setSoMarcadas(v === true)} />
+              Só empresas marcadas ({marcadas.length})
+            </label>
+          )}
+          <Button variant="outline" size="sm" onClick={() => setMarcarAberto(true)}>Marcar empresas</Button>
+        </div>
       </div>
+      {marcadas.length === 0 && !empresas.isLoading && (
+        <p className="text-xs text-muted-foreground">
+          Dica: marque quais empresas lançam {modulo === "vr" ? "VR" : "Variáveis da Folha"} (botão “Marcar empresas” ou no cadastro da empresa) para esta tela mostrar só elas.
+        </p>
+      )}
 
       {comps.isLoading || empresas.isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
@@ -211,15 +246,17 @@ export default function DpFolha({ modulo }: { modulo: ModuloFolha }) {
 
       <NovaCompetencia
         aberta={novaAberta} onOpenChange={setNovaAberta} modulo={modulo}
-        empresaInicial={empresaInicial} empresas={empresas.data ?? []} competencias={comps.data ?? []}
+        empresaInicial={empresaInicial} empresas={empresasDaTela} competencias={comps.data ?? []}
         onCriada={(id) => navigate(`/dp/competencia/${id}`)}
       />
 
       <CompetenciaDoGrupo
         grupo={grupoAberto} onClose={() => setGrupoAberto(null)} modulo={modulo}
-        empresas={(empresas.data ?? []).filter((e) => grupoAberto && nomeGrupo(e) === grupoAberto)}
+        empresas={empresasDaTela.filter((e) => grupoAberto && nomeGrupo(e) === grupoAberto)}
         competencias={comps.data ?? []}
       />
+
+      <MarcarEmpresas aberta={marcarAberto} onOpenChange={setMarcarAberto} modulo={modulo} empresas={empresas.data ?? []} />
     </div>
   );
 }
@@ -298,6 +335,7 @@ function EmpresaCard({ empresa, lista, modulo, isAdmin, tudoAberto, onAbrir, onN
           <Button size="sm" variant="outline" onClick={onNova}><Plus className="mr-1 h-3.5 w-3.5" />Competência</Button>
         </div>
         <div className="mt-4 space-y-3">
+          {!lista.length && <p className="text-sm text-muted-foreground">Nenhuma competência ainda.</p>}
           {porAno.map(({ ano: a, meses }) => (
             <div key={a} className="space-y-1.5">
               {variosAnos && <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{a}</p>}
@@ -347,6 +385,79 @@ function EmpresaCard({ empresa, lista, modulo, isAdmin, tudoAberto, onAbrir, onN
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/** Marca de uma vez quais empresas lançam Variáveis / VR (o mesmo campo do cadastro da empresa). */
+export function MarcarEmpresas({ aberta, onOpenChange, modulo, empresas }: {
+  aberta: boolean; onOpenChange: (o: boolean) => void; modulo: ModuloFolha; empresas: EmpresaDP[];
+}) {
+  const flag = CAMPO_FLAG[modulo];
+  const qc = useQueryClient();
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [busca, setBusca] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  useEffect(() => {
+    if (aberta) { setSel(new Set(empresas.filter((e) => e[flag]).map((e) => e.id))); setBusca(""); }
+  }, [aberta]); // eslint-disable-line react-hooks/exhaustive-deps
+  const t = busca.trim().toLowerCase();
+  const lista = empresas.filter((e) => !t || e.razao_social.toLowerCase().includes(t) || (e.cnpj ?? "").includes(t) || (e.grupo_economico ?? "").toLowerCase().includes(t));
+  const alternar = (id: string) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const nome = modulo === "vr" ? "VR" : "Variáveis da Folha";
+
+  async function salvar() {
+    const ligar = empresas.filter((e) => sel.has(e.id) && !e[flag]).map((e) => e.id);
+    const desligar = empresas.filter((e) => !sel.has(e.id) && e[flag]).map((e) => e.id);
+    setSalvando(true);
+    try {
+      for (const [ids, valor] of [[ligar, true], [desligar, false]] as const) {
+        if (!ids.length) continue;
+        const { error } = await db.from("empresas").update({ [flag]: valor }).in("id", ids);
+        if (error) {
+          toast.error("Não foi possível salvar", {
+            description: /dp_variaveis|dp_vr/.test(error.message) ? "Falta aplicar a atualização do banco (marcações de Variáveis/VR)." : error.message,
+          });
+          return;
+        }
+      }
+      toast.success(`${sel.size} empresa(s) marcada(s) para ${nome}`);
+      qc.invalidateQueries({ queryKey: ["dp-empresas"] });
+      onOpenChange(false);
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  return (
+    <Dialog open={aberta} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+        <DialogHeader><DialogTitle>Empresas que lançam {nome}</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          <Input placeholder="Buscar empresa, CNPJ ou grupo" value={busca} onChange={(e) => setBusca(e.target.value)} />
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>{sel.size} marcada(s)</span>
+            <span className="flex gap-3">
+              <button type="button" className="hover:text-primary hover:underline" onClick={() => setSel((s) => new Set([...s, ...lista.map((e) => e.id)]))}>Marcar {t ? "as da busca" : "todas"}</button>
+              <button type="button" className="hover:text-primary hover:underline" onClick={() => setSel((s) => { const n = new Set(s); lista.forEach((e) => n.delete(e.id)); return n; })}>Desmarcar {t ? "as da busca" : "todas"}</button>
+            </span>
+          </div>
+          <div className="max-h-[50vh] space-y-1 overflow-y-auto rounded-md border p-2">
+            {lista.map((e) => (
+              <label key={e.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted/50">
+                <Checkbox checked={sel.has(e.id)} onCheckedChange={() => alternar(e.id)} aria-label={e.razao_social} />
+                <span className="min-w-0 flex-1 truncate">{e.razao_social}</span>
+                {e.grupo_economico && <span className="shrink-0 text-xs text-muted-foreground">{e.grupo_economico}</span>}
+              </label>
+            ))}
+            {!lista.length && <p className="p-2 text-sm text-muted-foreground">Nenhuma empresa encontrada.</p>}
+          </div>
+          <p className="text-xs text-muted-foreground">Também dá para marcar no cadastro da empresa (Configuração → Empresas).</p>
+          <Button className="w-full" onClick={salvar} disabled={salvando}>
+            {salvando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Salvar
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
