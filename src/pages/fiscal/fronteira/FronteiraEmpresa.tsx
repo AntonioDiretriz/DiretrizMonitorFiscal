@@ -5,12 +5,15 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PerfilFiscalTab } from "@/components/fronteira/perfil/PerfilFiscalTab";
 import { HistoricoAuditorias } from "@/components/fronteira/HistoricoAuditorias";
+import { NcmCalculoTab } from "@/components/fronteira/ncm-calculo/NcmCalculoTab";
+import { useNcmsAClassificar } from "@/components/fronteira/ncm-calculo/dados";
 import { db } from "@/lib/dp/db";
 import { formatCNPJ } from "@/lib/fronteira/format";
 
-/** Empresa no contexto da Fronteira: perfil fiscal (com vigências) e auditorias salvas. */
+/** Empresa no contexto da Fronteira: perfil fiscal (com vigências), NCMs com a lógica de cálculo e auditorias salvas. */
 export default function FronteiraEmpresa() {
   const { empresaId = "" } = useParams();
+  const ncmsAClassificar = useNcmsAClassificar(empresaId);
   const { data: empresa, isLoading } = useQuery({
     queryKey: ["ff-empresa", empresaId],
     queryFn: async () => {
@@ -49,9 +52,16 @@ export default function FronteiraEmpresa() {
       <Tabs defaultValue="perfil">
         <TabsList>
           <TabsTrigger value="perfil">Perfil fiscal</TabsTrigger>
+          <TabsTrigger value="ncms">
+            NCMs e cálculo
+            {ncmsAClassificar > 0 && (
+              <span className="ml-1.5 rounded-full bg-destructive px-1.5 text-[10px] font-semibold text-destructive-foreground">{ncmsAClassificar}</span>
+            )}
+          </TabsTrigger>
           <TabsTrigger value="historico">Histórico de auditorias</TabsTrigger>
         </TabsList>
         <TabsContent value="perfil" className="mt-6"><PerfilFiscalTab empresaId={empresa.id} /></TabsContent>
+        <TabsContent value="ncms" className="mt-6"><NcmCalculoTab empresaId={empresa.id} /></TabsContent>
         <TabsContent value="historico" className="mt-6"><HistoricoAuditorias empresaId={empresa.id} /></TabsContent>
       </Tabs>
     </div>

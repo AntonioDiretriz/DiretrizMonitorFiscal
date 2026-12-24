@@ -74,7 +74,7 @@ export default function FronteiraImportar() {
         <p className="text-xs font-medium uppercase tracking-wide text-primary">Fiscal · Fronteira</p>
         <h1 className="flex items-center gap-2 text-2xl font-bold"><DatabaseZap className="h-6 w-6 text-primary" />Importar do sistema antigo</h1>
         <p className="max-w-2xl text-sm text-muted-foreground">
-          Copia fórmulas, NCMs, MVAs, alíquotas, pautas, anexos de CNAE, campos do XML, perfis fiscais, histórico de auditorias e o Acervo legal (informativos, trechos, regras e PDFs) do Fronteira antigo para a plataforma.
+          Copia fórmulas, NCMs, MVAs, alíquotas, pautas, anexos de CNAE, campos do XML, perfis fiscais (com as montadoras), a classificação dos NCMs de cada empresa, histórico de auditorias e o Acervo legal (informativos, trechos, regras e PDFs) do Fronteira antigo para a plataforma.
           Pode rodar de novo quando quiser: nada é duplicado.
         </p>
       </div>

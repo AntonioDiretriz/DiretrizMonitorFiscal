@@ -195,6 +195,8 @@ export interface PerfilFlagsExtended extends PerfilFlags {
   dispensa_mva?: boolean;
   atividade_suspensa?: boolean;
   destinacao_padrao?: DestinacaoPadrao;
+  /** Fornecedores tratados como montadora (raiz do CNPJ), editados no cartão Montadoras. */
+  montadoras?: Array<{ cnpj_raiz: string; nome: string }>;
 }
 
 export const DESTINACOES_PADRAO = [
@@ -206,7 +208,7 @@ export const DESTINACOES_PADRAO = [
 export type DestinacaoPadrao = (typeof DESTINACOES_PADRAO)[number]["value"];
 
 export interface FlagAntecipacaoDef {
-  key: keyof PerfilFlagsExtended;
+  key: Exclude<keyof PerfilFlagsExtended, "montadoras">;
   label: string;
   tooltip: string;
 }

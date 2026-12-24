@@ -66,8 +66,9 @@ const COLS_REGRA = ["id", "nome", "tipo", "descricao", "condicoes", "formula", "
 const COLS_CAMPOS = ["id", "codigo", "label", "descricao", "escopo", "tipo", "estrategia", "caminho", "origem_texto", "padrao_regex", "grupo_captura", "agregacao", "xml_amostra_path", "valor_esperado", "sistema", "ativo", "ordem", "criado_em", "atualizado_em"];
 const COLS_PERFIL = ["id", "vigencia_inicio", "vigencia_fim", "cnae", "porte", "regime", "flags", "sistematicas_especiais", "aliquota_interna_default", "created_at"];
 const COLS_SESSAO = ["id", "periodo_fiscal", "numero_extrato", "passo_atual", "status", "logica_calculo_id", "inputs_usuario", "total_casos", "total_calculados", "total_corretos", "total_divergencia_maior", "total_divergencia_menor", "total_sem_xml", "total_xmls_enviados", "total_xmls_ignorados", "total_xmls_descartados", "total_sefaz_sem_xml", "valor_recuperavel", "created_at", "concluida_em"];
-const COLS_NOTA = ["id", "sessao_id", "nnf", "cnpj_emitente", "nome_emitente", "valor_nf", "icms_sefaz", "icms_calculado", "diferenca", "icms_xml_editado", "motivo_edicao", "created_at"];
-const COLS_AJUSTE = ["id", "nnf", "cnpj_emitente", "inscricao_estadual", "periodo_fiscal", "icms_xml_original", "icms_xml_novo", "motivo", "usuario_email", "created_at"];
+const COLS_NOTA = ["id", "sessao_id", "nnf", "cnpj_emitente", "nome_emitente", "valor_nf", "icms_sefaz", "icms_calculado", "diferenca", "icms_xml_editado", "motivo_edicao", "uso_consumo", "created_at"];
+const COLS_AJUSTE = ["id", "nnf", "cnpj_emitente", "inscricao_estadual", "periodo_fiscal", "icms_xml_original", "icms_xml_novo", "motivo", "usuario_email", "uso_consumo", "created_at"];
+const COLS_NCM_EMPRESA = ["id", "ncm", "descricao_produto", "status", "logica_calculo_id", "parametros", "fundamento", "vigencia_inicio", "vigencia_fim", "origem", "created_at"];
 
 export type EmpresaLegado = { id: string; razao_social: string; cnpj: string | null; inscricao_estadual: string | null };
 export type Casamento = { legado: EmpresaLegado; empresaId: string | null; criterio: "cnpj" | "ie" | null };
@@ -124,6 +125,15 @@ export async function importarTudo(sb: SupabaseClient, casamentos: Casamento[], 
     .map((p) => ({ ...pegar(p, COLS_PERFIL), empresa_id: mapa.get(p.empresa_id as string), created_by: null }));
   await gravar("ff_perfis_fiscais", perfisOk);
   resumo.push({ tabela: "perfis_fiscais", importadas: perfisOk.length, ignoradas: perfis.length - perfisOk.length });
+
+  progresso("Copiando os NCMs de cada empresa…");
+  const ncms = await lerTudo(sb, "empresa_ncm_calculo");
+  const ncmsOk: Linha[] = ncms.filter((v) => mapa.has(v.empresa_id as string))
+    .map((v) => ({ ...pegar(v, COLS_NCM_EMPRESA), empresa_id: mapa.get(v.empresa_id as string), created_by: null }));
+  // Vigências mais antigas primeiro: a regra de não sobrepor períodos vale linha a linha.
+  ncmsOk.sort((a, b) => String(a.vigencia_inicio).localeCompare(String(b.vigencia_inicio)));
+  await gravar("ff_empresa_ncm_calculo", ncmsOk);
+  resumo.push({ tabela: "NCMs das empresas", importadas: ncmsOk.length, ignoradas: ncms.length - ncmsOk.length });
 
   progresso("Copiando histórico de auditorias…");
   const sessoes = await lerTudo(sb, "sessoes_auditoria");

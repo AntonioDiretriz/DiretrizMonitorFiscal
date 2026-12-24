@@ -291,6 +291,8 @@ export function NovoPerfilDialog({ empresaId, perfilVigente, trigger }: NovoPerf
         dispensa_mva: values.dispensa_mva,
         atividade_suspensa: values.atividade_suspensa,
         destinacao_padrao: values.destinacao_padrao,
+        // Editadas no cartão Montadoras: a nova vigência mantém a lista.
+        ...(perfilVigente?.flags?.montadoras ? { montadoras: perfilVigente.flags.montadoras } : {}),
       };
 
       const cnaeNorm = values.cnae.replace(/[.\s-]/g, "");

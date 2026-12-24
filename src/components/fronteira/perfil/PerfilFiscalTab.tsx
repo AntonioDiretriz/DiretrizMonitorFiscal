@@ -13,6 +13,7 @@ import { sujeitoAntecipacaoPadrao } from "@/lib/fronteira/fiscal-pe/entrada-moto
 
 import { NovoPerfilDialog, type PerfilExistente } from "./NovoPerfilDialog";
 import { HistoricoPerfis, type PerfilHistorico } from "./HistoricoPerfis";
+import { MontadorasCard } from "./MontadorasCard";
 import {
   FLAGS_BENEFICIOS,
   SISTEMATICAS,
@@ -75,6 +76,10 @@ export function PerfilFiscalTab({ empresaId }: { empresaId: string }) {
       ) : (
         <EmptyState empresaId={empresaId} variant="sem-vigente" />
       )}
+      <MontadorasCard
+        empresaId={empresaId}
+        flags={((vigente ?? perfis[0])?.flags ?? null) as unknown as Record<string, unknown> | null}
+      />
       <HistoricoPerfis perfis={anteriores as PerfilHistorico[]} />
     </div>
   );
