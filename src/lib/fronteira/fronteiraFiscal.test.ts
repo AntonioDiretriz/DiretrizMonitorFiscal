@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularFluxoPorItem, parseXMLNFe } from "./fronteiraFiscal";
+import { calcularPorFluxo, miniNotaDoItem, parseXMLNFe } from "./fronteiraFiscal";
 import type { CampoXmlDef } from "./campos-xml";
 import type { Fluxo } from "./fluxo-calculo";
 
@@ -21,9 +21,10 @@ describe("conferência de ICMS por produto", () => {
       { id: "6", tipo: "operador", op: "x" }, { id: "7", tipo: "operando", origem: "percentual", valor: 20.5 },
       { id: "8", tipo: "operador", op: "-" }, { id: "9", tipo: "operando", origem: "xml", campo: "icms" },
     ];
-    const resultado = calcularFluxoPorItem(nota, () => fluxo, campos);
-    expect(resultado.formulaCodigo).toBe("FLUXO_VISUAL");
-    expect(resultado.icmsAntecipado).toBeCloseTo(11637.23, 2);
-    expect(resultado.trace?.filter(p => p.passo.startsWith("= ICMS do item")).map(p => p.valor)).toEqual([5818.62, 5818.61]);
+    // Cada item isolado na própria mini-nota (como no cálculo por NCM da empresa).
+    const porItem = [1, 2].map((n) => calcularPorFluxo(miniNotaDoItem(nota, n)!, fluxo, campos));
+    expect(porItem.every((m) => m.formulaCodigo === "FLUXO_VISUAL")).toBe(true);
+    expect(porItem.map((m) => m.icmsAntecipado)).toEqual([5818.62, 5818.61]);
+    expect(porItem.reduce((s, m) => s + m.icmsAntecipado, 0)).toBeCloseTo(11637.23, 2);
   });
 });

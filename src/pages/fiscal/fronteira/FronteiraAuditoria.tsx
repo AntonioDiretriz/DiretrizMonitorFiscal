@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import {
-  FileText, FileArchive, Loader2, RotateCcw, CheckCircle2, AlertCircle, Search, Play, Pencil, Download, Save, ShieldCheck,
+  FileText, FileArchive, Loader2, RotateCcw, CheckCircle2, AlertCircle, Search, Play, XCircle, Pencil, Download, Save, ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useQuery } from "@tanstack/react-query";
-import { calcularNotasOficiais } from "@/lib/fronteira/contexto";
+import { carregarCalculoDasNotas, type CalculoDasNotas } from "@/lib/fronteira/contexto";
+import { calcularNotaComOrigem, calcularNotaComoUsoConsumo, type ContextoDaNota, type ItemCalculado } from "@/lib/fronteira/calculo-nota-por-item";
+import { ClassificarNcmDialog } from "@/components/fronteira/ncm-calculo/ClassificarNcmDialog";
+import { FiltroNotasBar } from "@/components/fronteira/FiltroNotasBar";
+import { corDaDiferenca, emCentavos, filtrarNotas, FILTRO_INICIAL, type FiltroNotas } from "@/lib/fronteira/filtro-notas";
 import { FonteLegal } from "@/components/fronteira/FonteLegal";
 import { ExplicacaoIA } from "@/components/fronteira/ExplicacaoIA";
-import { useCamposXml } from "@/lib/fronteira/useCamposXml";
-
+import { useQuery } from "@tanstack/react-query";
+import { fimDoPeriodo, itensParaGuardar, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
+import { resolverCalculoDoItem } from "@/lib/fronteira/resolver-calculo-item";
+import { contestacaoDa, dataISO, type Contestacao } from "@/lib/fronteira/contestacao";
+import { RevisaoContestacao, type NotaRevisao } from "@/components/fronteira/RevisaoContestacao";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@/components/ui/tooltip";
@@ -41,30 +47,19 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
-import { useAuth } from "@/contexts/AuthContext";
 import {
   processar,
   parseArquivosXML,
-  listarNCMsPendentes,
   parseExtratoPDF,
   type ResultadoConferencia,
   type LinhaConferencia,
   type NotaXML,
-  type PendenciaNCM,
   type ExtratoSefaz,
 } from "@/lib/fronteira/fronteiraFiscal";
 import { db as supabase } from "@/lib/dp/db";
-import type { LogicaCalculo, NcmLegislacao } from "@/lib/fronteira/logicas-calculo";
 import { parseInputNumber } from "@/lib/fronteira/logicas-calculo";
 import { exportarConferenciaXLSX, type ConferenciaNotaExport } from "@/lib/fronteira/exportar";
-import { FiltroNotasBar } from "@/components/fronteira/FiltroNotasBar";
-import { corDaDiferenca, emCentavos, filtrarNotas, FILTRO_INICIAL, type FiltroNotas } from "@/lib/fronteira/filtro-notas";
-import { fimDoPeriodo, itensParaGuardar, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
-import { contestacaoDa, dataISO, type Contestacao } from "@/lib/fronteira/contestacao";
-import { RevisaoContestacao, type NotaRevisao } from "@/components/fronteira/RevisaoContestacao";
-
 
 const fmtBRL = (n: number) =>
   n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -115,14 +110,26 @@ function normalizarPeriodoFiscal(valor: string) {
   return mes ? `${mes}/${match[2]}` : null;
 }
 
+type EmpresaCad = {
+  id: string;
+  razao_social: string;
+  cnpj: string;
+  inscricao_estadual: string | null;
+};
+
+const soDigitos = (s: string | null | undefined) => (s ?? "").replace(/\D/g, "");
+
 export default function FronteiraAuditoria() {
-  const { isAdmin } = useAuth();
+  const [empresas, setEmpresas] = useState<EmpresaCad[]>([]);
+  const [carregandoEmpresas, setCarregandoEmpresas] = useState(true);
+  const [empresaId, setEmpresaId] = useState<string>("");
+  const empresa = empresas.find((e) => e.id === empresaId) ?? null;
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [xmlFiles, setXmlFiles] = useState<File[]>([]);
   const [resultado, setResultado] = useState<ResultadoConferencia | null>(null);
+  const [calculo, setCalculo] = useState<CalculoDasNotas | null>(null);
   const [processando, setProcessando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
-  const [logicaId, setLogicaId] = useState<string>("");
   const [xmlsParsed, setXmlsParsed] = useState<NotaXML[]>([]);
   const [validandoXml, setValidandoXml] = useState(false);
   // Chaves "nNF|cnpj" presentes no extrato SEFAZ (matching)
@@ -130,66 +137,19 @@ export default function FronteiraAuditoria() {
   // Extrato lido inteiro: registro de cada nota, número do extrato e vencimento vão para a contestação
   const [extrato, setExtrato] = useState<ExtratoSefaz | null>(null);
   const [lendoPDF, setLendoPDF] = useState(false);
-  // Overrides digitados pelo usuário: ncm → R$/kg (uma vez por NCM)
-  const [overrides, setOverrides] = useState<Record<string, string>>({});
-  // Para cada NCM pendente: salvar permanentemente na lógica?
-  const [salvarNaLogica, setSalvarNaLogica] = useState<Record<string, boolean>>({});
 
-  // Catálogo de campos do XML usado pelas fórmulas em fluxograma.
-  const { data: camposXml } = useCamposXml();
-
-
-  const { data: logicas } = useQuery({
-    queryKey: ["logicas-ativas"],
-    queryFn: async (): Promise<LogicaCalculo[]> => {
+  useEffect(() => {
+    (async () => {
       const { data, error } = await supabase
-        .from("ff_logicas_calculo")
-        .select("*")
+        .from("empresas")
+        .select("id, razao_social, cnpj, inscricao_estadual")
         .eq("ativa", true)
-        .order("nome");
-      if (error) throw error;
-      return (data ?? []) as unknown as LogicaCalculo[];
-    },
-  });
-
-  const logica = useMemo(
-    () => logicas?.find((l) => l.id === logicaId) ?? null,
-    [logicas, logicaId],
-  );
-
-  // Carrega NCMs cadastrados para a lógica selecionada
-  const { data: ncmsCadastrados } = useQuery({
-    queryKey: ["logica-ncms", logicaId],
-    queryFn: async (): Promise<NcmLegislacao[]> => {
-      const { data, error } = await supabase
-        .from("ff_logica_ncm_legislacao")
-        .select("*")
-        .eq("logica_id", logicaId);
-      if (error) throw error;
-      return (data ?? []) as unknown as NcmLegislacao[];
-    },
-    enabled: !!logicaId,
-  });
-
-  const ncmLegisMap = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const n of ncmsCadastrados ?? []) {
-      m.set(n.ncm, Number(n.legislacao_valor));
-    }
-    return m;
-  }, [ncmsCadastrados]);
-
-  // Uso e Consumo não usa NCM/peso/legislação — só DIFAL na lógica
-  const isUsoConsumo = logica?.formula_codigo === "USO_E_CONSUMO";
-  const isIcmsAntecipado = logica?.formula_codigo === "ICMS_ANTECIPADO";
-  const isFluxoVisual = logica?.formula_codigo === "FLUXO_VISUAL";
-  const isSemLegislacaoNCM = isUsoConsumo || isIcmsAntecipado || isFluxoVisual;
-  const difalPctLogica = Number(
-    (logica?.parametros as { difal_percentual?: number } | undefined)?.difal_percentual ?? 0,
-  );
-  const aliquotaInternaLogica = Number(
-    (logica?.parametros as { aliquota_interna?: number } | undefined)?.aliquota_interna ?? 0,
-  );
+        .order("razao_social");
+      if (error) toast.error("Erro ao carregar empresas", { description: error.message });
+      setEmpresas((data ?? []) as EmpresaCad[]);
+      setCarregandoEmpresas(false);
+    })();
+  }, []);
 
   // Parse XMLs assim que o usuário envia
   useEffect(() => {
@@ -248,104 +208,32 @@ export default function FronteiraAuditoria() {
     return xmlsParsed.filter((x) => sefazChaves.has(`${x.nNF}|${x.cnpjEmitente}`));
   }, [xmlsParsed, sefazChaves]);
 
-  // Pendências cruas: uma entrada (NF,NCM) — só dos XMLs CASADOS
-  const pendenciasRaw: PendenciaNCM[] = useMemo(() => {
-    if (!logica || isSemLegislacaoNCM || xmlsCasados.length === 0) return [];
-    return listarNCMsPendentes(xmlsCasados, ncmLegisMap);
-  }, [logica, isSemLegislacaoNCM, xmlsCasados, ncmLegisMap]);
-
-  // Agrupa por NCM único → 1 linha por NCM com lista de NFs afetadas
-  type PendNCM = { ncm: string; descricaoProduto: string; nfsAfetadas: string[] };
-  const pendenciasPorNCM: PendNCM[] = useMemo(() => {
-    const map = new Map<string, PendNCM>();
-    for (const p of pendenciasRaw) {
-      const cur = map.get(p.ncm);
-      if (cur) {
-        if (!cur.nfsAfetadas.includes(p.nNF)) cur.nfsAfetadas.push(p.nNF);
-        if (!cur.descricaoProduto && p.descricaoProduto) cur.descricaoProduto = p.descricaoProduto;
-      } else {
-        map.set(p.ncm, {
-          ncm: p.ncm,
-          descricaoProduto: p.descricaoProduto,
-          nfsAfetadas: [p.nNF],
-        });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => a.ncm.localeCompare(b.ncm));
-  }, [pendenciasRaw]);
-
-  const pendenciasResolvidas = pendenciasPorNCM.every((p) => {
-    const v = overrides[p.ncm];
-    return v !== undefined && v !== "" && Number(parseInputNumber(v)) > 0;
-  });
-
-  const podeProcessar =
-    !!pdfFile && xmlFiles.length > 0 && !!logica && !lendoPDF && pendenciasResolvidas;
+  const podeProcessar = !!empresa && !!pdfFile && xmlFiles.length > 0 && !lendoPDF;
 
   async function processarAgora() {
-    if (!pdfFile || !logica) return;
+    if (!pdfFile || !empresa) return;
     setProcessando(true);
     setErro(null);
     try {
-      // Expande os overrides por NCM → mapa por NF (chave nNF|cnpj) das NFs casadas
-      const overridesMap = new Map<string, Map<string, number>>();
-      for (const x of xmlsCasados) {
-        const chaveNF = `${x.nNF}|${x.cnpjEmitente}`;
-        const inner = new Map<string, number>();
-        for (const it of x.itens ?? []) {
-          const v = overrides[it.ncm];
-          if (!v) continue;
-          const n = parseInputNumber(v);
-          if (Number.isFinite(n) && n > 0) inner.set(it.ncm, n);
-        }
-        if (inner.size > 0) overridesMap.set(chaveNF, inner);
-      }
-
-      // Persiste NCMs marcados para salvar permanentemente na lógica
-      const paraSalvar: Array<{ ncm: string; legislacao_valor: number; descricao_produto: string | null }> = [];
-      for (const p of pendenciasPorNCM) {
-        if (!salvarNaLogica[p.ncm]) continue;
-        const v = overrides[p.ncm];
-        const n = v ? parseInputNumber(v) : NaN;
-        if (Number.isFinite(n) && n > 0) {
-          paraSalvar.push({ ncm: p.ncm, legislacao_valor: n, descricao_produto: p.descricaoProduto || null });
-        }
-      }
-      if (paraSalvar.length > 0) {
-        const { error: errIns } = await supabase
-          .from("ff_logica_ncm_legislacao")
-          .insert(paraSalvar.map(p => ({
-            logica_id: logicaId,
-            ncm: p.ncm,
-            descricao_produto: p.descricao_produto,
-            legislacao_valor: p.legislacao_valor,
-            unidade: "R$/kg",
-          })));
-        if (errIns) toast.warning("Não foi possível salvar NCMs na lógica", { description: errIns.message });
-        else toast.success(`${paraSalvar.length} NCM(s) salvos na lógica`);
-      }
-
-      const oficial = logica.formula_codigo === "ICMS_ANTECIPADO" || logica.formula_codigo === "USO_E_CONSUMO";
-      const memoriasOficiais = oficial ? await calcularNotasOficiais(logica.formula_codigo as "ICMS_ANTECIPADO" | "USO_E_CONSUMO", xmlsCasados) : undefined;
-      const r = await processar(pdfFile, xmlFiles, {
-        memoriasOficiais,
-        logica: {
-          formula_codigo: logica.formula_codigo,
-          parametros: logica.parametros,
-          fluxo: (logica as unknown as { fluxo?: unknown }).fluxo ?? null,
-        },
-        ncmLegislacoes: ncmLegisMap,
-        fluxosPorNcm: (ncmsCadastrados ?? []).map((n) => ({
-          ncm: n.ncm,
-          fluxo: (n as unknown as { fluxo?: unknown }).fluxo ?? null,
-          vigencia_inicio: n.vigencia_inicio,
-          vigencia_fim: n.vigencia_fim,
-        })),
-        legislacoesManuaisPorNF: overridesMap,
-        camposXml: camposXml ?? [],
-
-      });
+      // Perfil fiscal e vínculos NCM → lógica da empresa escolhida;
+      // cada item é calculado pela lógica do seu NCM nessa empresa.
+      const calculo = await carregarCalculoDasNotas(empresa.id, xmlsCasados);
+      const r = await processar(pdfFile, xmlFiles, calculo);
+      setCalculo(calculo);
       setResultado(r);
+      const ieExtrato = soDigitos(r.empresa.ie);
+      const ieEmpresa = soDigitos(empresa.inscricao_estadual);
+      if (ieExtrato && ieEmpresa && ieExtrato !== ieEmpresa) {
+        toast.warning("O extrato parece ser de outra empresa", {
+          description: `IE do extrato: ${r.empresa.ie} · IE de ${empresa.razao_social}: ${empresa.inscricao_estadual}.`,
+        });
+      }
+      if (calculo.ncmsAClassificar > 0) {
+        toast.warning(`${calculo.ncmsAClassificar} NCM(s) novo(s) aguardam classificação`, {
+          description:
+            'Classifique na aba "NCMs e cálculo" da empresa; as notas com esses NCMs ficam pendentes.',
+        });
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setErro(msg);
@@ -361,8 +249,12 @@ export default function FronteiraAuditoria() {
     setResultado(null);
     setErro(null);
     setXmlsParsed([]);
-    setOverrides({});
-    setSalvarNaLogica({});
+  }
+
+  function onEmpresa(id: string) {
+    setResultado(null);
+    setErro(null);
+    setEmpresaId(id);
   }
 
   function onPdf(files: File[]) {
@@ -386,7 +278,7 @@ export default function FronteiraAuditoria() {
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-primary">Fiscal · Fronteira</p>
           <h1 className="flex items-center gap-2 text-2xl font-bold"><ShieldCheck className="h-6 w-6 text-primary" />Auditoria ICMS Fronteira</h1>
-          <p className="max-w-2xl text-sm text-muted-foreground">Envie o extrato SEFAZ-PE e os XMLs das NF-e — a conferência é feita automaticamente.</p>
+          <p className="max-w-2xl text-sm text-muted-foreground">Escolha a empresa, envie o extrato SEFAZ-PE e os XMLs das NF-e — cada item é calculado pelo cálculo do seu NCM na empresa.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {(pdfFile || xmlFiles.length > 0) && (
@@ -398,44 +290,35 @@ export default function FronteiraAuditoria() {
         </div>
       </div>
 
-      {/* Seletor de Lógica de Cálculo */}
-      <div className="mb-4 rounded-lg border bg-card p-5 space-y-4">
-        <div className="space-y-1.5">
-          <label className="text-sm font-medium">Lógica de cálculo aplicável</label>
-          <Select value={logicaId} onValueChange={setLogicaId}>
-            <SelectTrigger className="max-w-md">
-              <SelectValue placeholder="Selecione uma lógica..." />
+      <div className="mb-4 rounded-lg border bg-card p-4">
+        <div className="mb-1.5 text-sm font-semibold">1. Empresa</div>
+        <p className="mb-3 text-xs text-muted-foreground">
+          As notas são calculadas pelos cálculos cadastrados nos NCMs desta empresa (aba
+          “NCMs e cálculo”).
+        </p>
+        {carregandoEmpresas ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" /> Carregando empresas…
+          </div>
+        ) : empresas.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Nenhuma empresa cadastrada. Cadastre a empresa em Configurações → Empresas antes de auditar.
+          </p>
+        ) : (
+          <Select value={empresaId} onValueChange={onEmpresa} disabled={processando}>
+            <SelectTrigger className="md:max-w-md">
+              <SelectValue placeholder="Selecione a empresa…" />
             </SelectTrigger>
             <SelectContent>
-              {(logicas ?? []).map((l) => (
-                <SelectItem key={l.id} value={l.id}>{l.nome}</SelectItem>
+              {empresas.map((e) => (
+                <SelectItem key={e.id} value={e.id}>
+                  {e.razao_social}
+                  {e.cnpj ? ` · ${fmtCNPJ(e.cnpj)}` : ""}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          {logicas && logicas.length === 0 && (
-            <p className="text-xs text-amber-700">
-              Nenhuma fórmula cadastrada ainda.{" "}
-              {isAdmin ? <Link className="underline" to="/fiscal/fronteira/importar">Importe do sistema antigo</Link> : "Peça a um administrador para importar do sistema antigo"}.
-            </p>
-          )}
-          {logica?.descricao && (
-            <p className="text-xs text-muted-foreground">{logica.descricao}</p>
-          )}
-          {logica && (
-            <p className="text-xs text-muted-foreground">
-              {isUsoConsumo ? (
-                <>DIFAL: {difalPctLogica.toString().replace(".", ",")}% · divisor 0,795 (constante)</>
-              ) : isIcmsAntecipado ? (
-                <>Antecipação tributária · perfil fiscal vigente na emissão da nota</>
-              ) : (
-                <>
-                  Alíquota: {String((logica.parametros as { aliquota_interna?: number })?.aliquota_interna ?? "—")}% ·{" "}
-                  {ncmsCadastrados?.length ?? 0} NCM(s) cadastrados
-                </>
-              )}
-            </p>
-          )}
-        </div>
+        )}
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -448,7 +331,6 @@ export default function FronteiraAuditoria() {
           status={erro && pdfFile ? "erro" : statusPdf}
           resumo={pdfFile?.name ?? null}
           onFiles={onPdf}
-          disabled={!logica}
         />
         <DropZone
           titulo="Notas fiscais"
@@ -463,12 +345,11 @@ export default function FronteiraAuditoria() {
               : null
           }
           onFiles={onXmls}
-          disabled={!logica}
         />
       </div>
 
-      {/* Painel: lendo XMLs / pendências de NCM / pronto pra processar */}
-      {logica && xmlFiles.length > 0 && (
+      {/* Painel: lendo XMLs / pronto pra processar */}
+      {xmlFiles.length > 0 && (
         <div className="mt-4">
           {validandoXml ? (
             <div className="flex items-center gap-2 rounded-lg border bg-card p-4 text-sm text-muted-foreground">
@@ -478,78 +359,23 @@ export default function FronteiraAuditoria() {
             <div className="flex items-center gap-2 rounded-lg border bg-card p-4 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> Lendo extrato SEFAZ…
             </div>
-          ) : pendenciasPorNCM.length > 0 ? (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 space-y-3">
-              <div className="text-sm font-semibold flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 text-amber-600" />
-                {pendenciasPorNCM.length} NCM(s) das NFs do extrato sem legislação cadastrada — informe abaixo para continuar
-              </div>
-              {sefazChaves && (
-                <div className="text-xs text-muted-foreground">
-                  {sefazChaves.size} NF(s) no extrato SEFAZ · {xmlsCasados.length} XML(s) casados · {xmlsParsed.length - xmlsCasados.length} XML(s) ignorados em silêncio
-                </div>
-              )}
-              <div className="overflow-x-auto rounded-md border bg-card">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>NCM</TableHead>
-                      <TableHead>Descrição</TableHead>
-                      <TableHead>NFs afetadas</TableHead>
-                      <TableHead className="w-40">Legislação (R$/kg)</TableHead>
-                      <TableHead className="w-44">Salvar na lógica?</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pendenciasPorNCM.map((p) => (
-                      <TableRow key={p.ncm}>
-                        <TableCell className="font-mono text-xs">{p.ncm}</TableCell>
-                        <TableCell className="text-xs">{p.descricaoProduto || "—"}</TableCell>
-                        <TableCell className="text-xs font-mono text-muted-foreground">
-                          {p.nfsAfetadas.join(", ")}
-                        </TableCell>
-                        <TableCell>
-                          <Input
-                            type="number"
-                            step="0.0001"
-                            min="0"
-                            value={overrides[p.ncm] ?? ""}
-                            onChange={(e) =>
-                              setOverrides((s) => ({ ...s, [p.ncm]: e.target.value }))
-                            }
-                            className="h-8"
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <label className="flex items-center gap-2 text-xs cursor-pointer">
-                            <Checkbox
-                              checked={!!salvarNaLogica[p.ncm]}
-                              onCheckedChange={(v) =>
-                                setSalvarNaLogica((s) => ({ ...s, [p.ncm]: !!v }))
-                              }
-                            />
-                            Salvar permanentemente
-                          </label>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-              {pendenciasResolvidas && pdfFile && !resultado && (
-                <div className="pt-1">
-                  <Button onClick={processarAgora} disabled={processando}>
-                    <Play className="mr-1.5 h-4 w-4" /> Processar auditoria
-                  </Button>
-                </div>
-              )}
+          ) : !empresa && pdfFile ? (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+              <AlertCircle className="h-4 w-4 text-amber-600" />
+              Selecione a empresa para processar a auditoria.
             </div>
-          ) : pdfFile && !resultado ? (
+          ) : podeProcessar && !resultado ? (
             <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-4">
-              <div className="text-sm font-semibold flex items-center gap-2 mb-2">
+              <div className="text-sm font-semibold flex items-center gap-2 mb-1">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                Todos os NCMs cadastrados — pronto para processar.
+                Pronto para processar
               </div>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Cada item é calculado pelo cálculo do seu NCM em {empresa?.razao_social}. Notas com
+                NCM não classificado ou destinadas a outro CNPJ ficam pendentes.
+                {sefazChaves &&
+                  ` ${sefazChaves.size} NF(s) no extrato · ${xmlsCasados.length} XML(s) casados.`}
+              </p>
               <Button onClick={processarAgora} disabled={processando}>
                 <Play className="mr-1.5 h-4 w-4" /> Processar auditoria
               </Button>
@@ -565,7 +391,17 @@ export default function FronteiraAuditoria() {
         </div>
       )}
 
-      {resultado && !processando && <ResultadoView resultado={resultado} xmls={xmlsParsed} extrato={extrato} />}
+      {resultado && !processando && (
+        <ResultadoView
+          resultado={resultado}
+          empresa={empresa}
+          contextos={calculo?.contextos ?? {}}
+          calculo={calculo}
+          xmls={xmlsParsed}
+          extrato={extrato}
+          onClassificado={processarAgora}
+        />
+      )}
     </>
   );
 }
@@ -667,7 +503,25 @@ function DropZone({
   );
 }
 
-function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: ResultadoConferencia; xmls?: NotaXML[]; extrato?: ExtratoSefaz | null }) {
+function ResultadoView({
+  resultado,
+  empresa,
+  contextos,
+  calculo,
+  xmls,
+  extrato,
+  onClassificado,
+}: {
+  calculo: CalculoDasNotas | null;
+  xmls: NotaXML[];
+  extrato: ExtratoSefaz | null;
+  resultado: ResultadoConferencia;
+  /** Empresa escolhida na auditoria: é nela que a conferência é salva no histórico. */
+  empresa: EmpresaCad | null;
+  contextos: Record<string, ContextoDaNota>;
+  /** Refaz a conferência depois de classificar um NCM. */
+  onClassificado: () => void;
+}) {
   const [linhaSelecionada, setLinhaSelecionada] = useState<LinhaConferencia | null>(null);
   const [linhaEdicao, setLinhaEdicao] = useState<LinhaConferencia | null>(null);
 
@@ -688,6 +542,7 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
     motivo: string;
     usuarioEmail: string | null;
     createdAt: string;
+    usoConsumo: boolean;
   };
   // chave: nNF|cnpj
   const [ajustes, setAjustes] = useState<Record<string, AjusteInfo>>({});
@@ -701,7 +556,7 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
     (async () => {
       let q = supabase
         .from("ff_ajustes_conferencia")
-        .select("nnf,cnpj_emitente,icms_xml_original,icms_xml_novo,motivo,usuario_email,created_at")
+        .select("nnf,cnpj_emitente,icms_xml_original,icms_xml_novo,motivo,usuario_email,created_at,uso_consumo")
         .order("created_at", { ascending: true });
       if (ie) q = q.eq("inscricao_estadual", ie);
       if (periodo) q = q.eq("periodo_fiscal", periodo);
@@ -717,6 +572,7 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
           motivo: r.motivo,
           usuarioEmail: r.usuario_email ?? null,
           createdAt: r.created_at,
+          usoConsumo: !!r.uso_consumo,
         };
       }
       setAjustes(map);
@@ -753,6 +609,52 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
   );
   const diffOk = Math.abs(diferencaTotal) < 1;
 
+  function valorUsoConsumo(linha: LinhaConferencia): number | null {
+    if (!calculo || !linha.chaveAcesso) return null;
+    const nota = xmls.find((x) => x.chaveAcesso === linha.chaveAcesso);
+    if (!nota) return null;
+    const m = calcularNotaComoUsoConsumo(nota, calculo.dados, calculo.contextos[linha.chaveAcesso]);
+    return m.suportado ? m.icmsAntecipado : null;
+  }
+
+  /** ICMS da nota tratando o emitente como montadora e como fornecedor comum. */
+  function valoresPorOrigem(linha: LinhaConferencia): { montadora: number; demais: number } | null {
+    if (!calculo || !linha.chaveAcesso) return null;
+    const nota = xmls.find((x) => x.chaveAcesso === linha.chaveAcesso);
+    if (!nota) return null;
+    const ctx = calculo.contextos[linha.chaveAcesso];
+    const m = calcularNotaComOrigem(nota, calculo.dados, ctx, "MONTADORA");
+    const d = calcularNotaComOrigem(nota, calculo.dados, ctx, "DEMAIS");
+    if (!m.suportado || !d.suportado || Math.abs(m.icmsAntecipado - d.icmsAntecipado) < 0.005) return null;
+    return { montadora: m.icmsAntecipado, demais: d.icmsAntecipado };
+  }
+
+  // Itens de cada nota (NCM, produto, CFOP, valor, ICMS e cálculo do NCM na empresa):
+  // alimentam a contestação, a análise por NCM e o relatório em PDF.
+  const itensDaNota = useMemo(() => {
+    const xmlPorChave = new Map(xmls.map((x) => [x.chaveAcesso || `${x.nNF}|${x.cnpjEmitente}`, x]));
+    const xmlPorNota = new Map(xmls.map((x) => [`${x.nNF}|${x.cnpjEmitente}`, x]));
+    return (n: LinhaConferencia) => {
+      const xml = (n.chaveAcesso ? xmlPorChave.get(n.chaveAcesso) : undefined) ?? xmlPorNota.get(`${n.nNF}|${n.cnpjEmitente}`);
+      const ctx = xml ? contextos[xml.chaveAcesso] : undefined;
+      return itensParaGuardar(xml, n.memoria, n.icmsCalculado, n.suportado, (i) => {
+        if (!calculo || !xml || !ctx?.empresaId) return { tratamento: "INDEFINIDO", logicaNome: null };
+        const d = resolverCalculoDoItem({
+          ncm: xml.itens![i]!.ncm,
+          dataReferencia: xml.data_emissao,
+          vinculosDaEmpresa: calculo.dados.vinculosPorEmpresa[ctx.empresaId] ?? [],
+          logicas: calculo.dados.logicas,
+        });
+        if (d.tipo === "CALCULAR") return { tratamento: "CALCULADO", logicaNome: d.logica.nome };
+        if (d.tipo === "SEM_COBRANCA") return { tratamento: "SEM_COBRANCA", logicaNome: null };
+        return {
+          tratamento: d.motivo.endsWith("não classificado para esta empresa") ? "A_CLASSIFICAR" : "INDEFINIDO",
+          logicaNome: null,
+        };
+      });
+    };
+  }, [xmls, contextos, calculo]);
+
   // ─── Contestação: sugestão pelos XMLs, revisada pela equipe ───
   const { data: regimes = [] } = useQuery({
     queryKey: ["ff-ncms-regimes"],
@@ -768,25 +670,26 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
     () => new Map((extrato?.notas ?? []).map((n) => [`${n.nNF}|${n.cnpjEmitente}`, n.registro])),
     [extrato],
   );
-  const notasRevisao = useMemo<NotaRevisao[]>(() => {
-    const xmlPorChave = new Map(xmls.map((x) => [x.chaveAcesso || `${x.nNF}|${x.cnpjEmitente}`, x]));
-    const xmlPorNota = new Map(xmls.map((x) => [`${x.nNF}|${x.cnpjEmitente}`, x]));
-    return linhas.map((n) => {
-      const chave = `${n.nNF}|${n.cnpjEmitente}`;
-      const xml = (n.chaveAcesso ? xmlPorChave.get(n.chaveAcesso) : undefined) ?? xmlPorNota.get(chave);
-      return {
-        chave,
-        nNF: n.nNF,
-        registro: registroPorNota.get(chave) ?? null,
-        nomeEmitente: n.nomeEmitente ?? null,
-        icmsSefaz: n.icmsSefaz,
-        icmsCalculado: n.icmsCalculado,
-        itens: itensParaGuardar(xml, n.memoria, n.icmsCalculado, n.suportado),
-      };
-    });
-  }, [linhas, xmls, registroPorNota]);
+  const notasRevisao = useMemo<NotaRevisao[]>(
+    () =>
+      linhas.map((n) => {
+        const chave = `${n.nNF}|${n.cnpjEmitente}`;
+        return {
+          chave,
+          nNF: n.nNF,
+          registro: registroPorNota.get(chave) ?? null,
+          nomeEmitente: n.nomeEmitente ?? null,
+          icmsSefaz: n.icmsSefaz,
+          icmsCalculado: n.icmsCalculado,
+          // Ajuste manual (ex.: uso e consumo) é o valor declarado da nota.
+          icmsXmlEditado: ajustes[chave]?.novo ?? null,
+          itens: itensDaNota(n),
+        };
+      }),
+    [linhas, registroPorNota, itensDaNota, ajustes],
+  );
 
-  async function salvarAjuste(linha: LinhaConferencia, novoValor: number, motivo: string) {
+  async function salvarAjuste(linha: LinhaConferencia, novoValor: number, motivo: string, usoConsumo: boolean) {
     const k = `${linha.nNF}|${linha.cnpjEmitente}`;
     const original = ajustes[k]?.original ?? linha.icmsCalculado;
     const { data: userData } = await supabase.auth.getUser();
@@ -800,6 +703,8 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       icms_xml_novo: novoValor,
       motivo,
       usuario_email: email,
+      usuario_id: userData.user?.id ?? null,
+      uso_consumo: usoConsumo,
     });
     if (error) {
       toast.error("Erro ao salvar ajuste", { description: error.message });
@@ -813,38 +718,15 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
         motivo,
         usuarioEmail: email,
         createdAt: new Date().toISOString(),
+        usoConsumo,
       },
     }));
     toast.success("ICMS XML ajustado");
   }
 
   // ─── Salvar no histórico (sessoes_auditoria + conferencia_notas) ───
-  type EmpresaCad = { id: string; razao_social: string; cnpj: string; inscricao_estadual: string | null };
-  const [empresas, setEmpresas] = useState<EmpresaCad[]>([]);
-  const [empresaIdSelecionada, setEmpresaIdSelecionada] = useState<string>("");
   const [salvandoHistorico, setSalvandoHistorico] = useState(false);
-  const [dialogEmpresaAberto, setDialogEmpresaAberto] = useState(false);
   const [sessaoSalvaId, setSessaoSalvaId] = useState<string | null>(null);
-
-  useEffect(() => {
-    (async () => {
-      const { data } = await supabase
-        .from("empresas")
-        .select("id, razao_social, cnpj, inscricao_estadual")
-        .eq("ativa", true)
-        .order("razao_social");
-      setEmpresas((data ?? []) as EmpresaCad[]);
-    })();
-  }, []);
-
-  // Tenta achar a empresa cadastrada pela IE
-  const empresaAuto = useMemo<EmpresaCad | null>(() => {
-    if (!ie || empresas.length === 0) return null;
-    const norm = (s: string | null | undefined) => (s ?? "").replace(/\D/g, "");
-    const ieNorm = norm(ie);
-    if (!ieNorm) return null;
-    return empresas.find((e) => norm(e.inscricao_estadual) === ieNorm) ?? null;
-  }, [ie, empresas]);
 
   function montarNotasParaExport(): ConferenciaNotaExport[] {
     return linhas.map((n) => {
@@ -859,6 +741,7 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
         diferenca: n.diferenca,
         icmsXmlEditado: aj ? aj.novo : null,
         motivoEdicao: aj ? aj.motivo : null,
+        usoConsumo: aj?.usoConsumo ?? false,
       };
     });
   }
@@ -915,14 +798,10 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       }
       if (errSes || !sessao) throw errSes ?? new Error("Falha ao criar sessão");
 
-      // Itens de cada nota (NCM, produto, valor): alimentam a análise por NCM do relatório em PDF.
-      const xmlPorChave = new Map(xmls.map((x) => [x.chaveAcesso || `${x.nNF}|${x.cnpjEmitente}`, x]));
-      const xmlPorNota = new Map(xmls.map((x) => [`${x.nNF}|${x.cnpjEmitente}`, x]));
       const revisaoPorChave = new Map(notasRevisao.map((n) => [n.chave, n]));
       const notasRows = linhas.map((n) => {
         const k = `${n.nNF}|${n.cnpjEmitente}`;
         const aj = ajustes[k];
-        const xml = (n.chaveAcesso ? xmlPorChave.get(n.chaveAcesso) : undefined) ?? xmlPorNota.get(k);
         const rev = revisaoPorChave.get(k);
         const c = rev ? contestacaoDa({ ...rev, contestacao: escolhas[k] ?? null }, regimes, dataRef) : null;
         return {
@@ -931,7 +810,7 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
           motivo_sefaz: c?.contestar ? c.motivo : null,
           motivo_resumo: c?.contestar ? c.resumo : null,
           texto_descricao: c?.contestar ? c.texto : null,
-          itens_xml: itensParaGuardar(xml, n.memoria, n.icmsCalculado, n.suportado),
+          itens_xml: rev?.itens ?? null,
           sessao_id: sessao.id,
           nnf: n.nNF,
           cnpj_emitente: n.cnpjEmitente,
@@ -942,6 +821,7 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
           diferenca: Number(n.diferenca.toFixed(2)),
           icms_xml_editado: aj ? Number(aj.novo.toFixed(2)) : null,
           motivo_edicao: aj ? aj.motivo : null,
+          uso_consumo: aj?.usoConsumo ?? false,
         };
       });
       if (notasRows.length > 0) {
@@ -953,10 +833,15 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
           ({ error: errNotas } = await supabase.from("ff_conferencia_notas").insert(rows));
           if (!errNotas) toast.warning("Contestação salva sem as escolhas da equipe", { description: "Falta aplicar a atualização do banco (colunas da contestação)." });
         }
-        // Banco ainda sem a coluna itens_xml: salva sem os itens (o PDF sai sem a análise por NCM).
-        if (errNotas && /itens_xml/.test(errNotas.message ?? "")) {
-          ({ error: errNotas } = await supabase.from("ff_conferencia_notas").insert(rows.map(({ itens_xml: _, ...r }) => r)));
-          if (!errNotas) toast.warning("Notas salvas sem os itens dos XMLs", { description: "Falta aplicar a atualização do banco (coluna itens_xml)." });
+        // Banco ainda sem as colunas dos itens e de uso e consumo: salva sem elas (o PDF sai sem a análise por NCM).
+        if (errNotas && /itens_xml|uso_consumo/.test(errNotas.message ?? "")) {
+          ({ error: errNotas } = await supabase
+            .from("ff_conferencia_notas")
+            .insert(rows.map(({ itens_xml: _i, uso_consumo: _u, ...r }) => r)));
+          if (!errNotas)
+            toast.warning("Notas salvas sem os itens dos XMLs", {
+              description: "Falta rodar no Supabase o SQL 20261223b_fronteira_ncm_por_empresa.sql.",
+            });
         }
         if (errNotas) {
           await supabase.from("ff_sessoes_auditoria").delete().eq("id", sessao.id);
@@ -965,7 +850,6 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       }
 
       setSessaoSalvaId(sessao.id);
-      setDialogEmpresaAberto(false);
       toast.success("Auditoria salva no histórico");
     } catch (e) {
       const msg = getErrorMessage(e);
@@ -981,18 +865,11 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       toast.info("Esta conferência já foi salva no histórico");
       return;
     }
-    if (empresaAuto) {
-      salvarNoHistorico(empresaAuto.id);
+    if (!empresa) {
+      toast.error("Selecione a empresa da auditoria");
       return;
     }
-    if (empresas.length === 0) {
-      toast.warning("Nenhuma empresa cadastrada", {
-        description: "Cadastre a empresa em Configurações → Empresas antes de salvar.",
-      });
-      return;
-    }
-    setEmpresaIdSelecionada("");
-    setDialogEmpresaAberto(true);
+    salvarNoHistorico(empresa.id);
   }
 
   return (
@@ -1000,7 +877,10 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       <div className="rounded-lg border bg-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid flex-1 gap-3 text-sm md:grid-cols-3">
-            <Info label="Razão social" value={resultado.empresa.razaoSocial || "—"} />
+            <Info
+              label="Empresa"
+              value={empresa?.razao_social || resultado.empresa.razaoSocial || "—"}
+            />
             <Info label="Inscrição estadual" value={resultado.empresa.ie || "—"} />
             <Info label="Período fiscal" value={resultado.empresa.periodo || "—"} />
           </div>
@@ -1037,14 +917,20 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       <div className="rounded-lg border bg-card">
         <div className="flex items-center justify-between px-5 py-3 text-sm">
           <div className="font-semibold">
-            Notas conferidas ({linhasVisiveis.length === linhas.length ? linhas.length : `${linhasVisiveis.length} de ${linhas.length}`})
+            Notas conferidas (
+            {linhasVisiveis.length === linhas.length
+              ? linhas.length
+              : `${linhasVisiveis.length} de ${linhas.length}`}
+            )
           </div>
           <div className="text-xs text-muted-foreground">
             {resultado.estatisticas.xmlsRecebidos} XMLs recebidos ·{" "}
             {resultado.estatisticas.xmlsDescartados} descartados
           </div>
         </div>
-        {linhas.length > 0 && <FiltroNotasBar notas={linhas} filtro={filtro} onChange={setFiltro} />}
+        {linhas.length > 0 && (
+          <FiltroNotasBar notas={linhas} filtro={filtro} onChange={setFiltro} />
+        )}
         <TooltipProvider delayDuration={150}>
         <div className="overflow-x-auto">
         <Table>
@@ -1074,7 +960,9 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
             {linhasVisiveis.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={mostrarColunasXML ? 16 : 7} className="py-6 text-center text-sm text-muted-foreground">
-                  {linhas.length === 0 ? "Nenhuma nota encontrada no extrato." : "Nenhuma nota com esse filtro."}
+                  {linhas.length === 0
+                    ? "Nenhuma nota encontrada no extrato."
+                    : "Nenhuma nota com esse filtro."}
                 </TableCell>
               </TableRow>
             ) : (
@@ -1108,7 +996,23 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
                   <TableCell className="text-right">{fmtBRL(n.icmsSefaz)}</TableCell>
                   <TableCell className="text-right">
                     <div className="inline-flex items-center justify-end gap-1.5">
-                      <span>{n.suportado ? fmtBRL(n.icmsCalculado) : "Pendente"}</span>
+                      {n.suportado ? (
+                        <span>{fmtBRL(n.icmsCalculado)}</span>
+                      ) : n.memoria?.ncmsPendentes?.length ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => setLinhaSelecionada(n)}
+                        >
+                          Pendente · classificar
+                        </Button>
+                      ) : (
+                        <span>Pendente</span>
+                      )}
+                      {aj?.usoConsumo && (
+                        <Badge variant="outline" className="text-[10px] py-0 px-1.5">consumo</Badge>
+                      )}
                       {aj && (
                         <Tooltip>
                           <TooltipTrigger asChild>
@@ -1131,7 +1035,11 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
                   <TableCell
                     className={cn(
                       "text-right font-medium tabular-nums",
-                      { VERDE: "text-emerald-600", VERMELHO: "text-destructive", CINZA: "text-muted-foreground" }[corDaDiferenca(n.diferenca)],
+                      {
+                        VERDE: "text-emerald-600",
+                        VERMELHO: "text-destructive",
+                        CINZA: "text-muted-foreground",
+                      }[corDaDiferenca(n.diferenca)],
                     )}
                   >
                     {fmtBRL(emCentavos(n.diferenca))}
@@ -1185,54 +1093,36 @@ function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: Re
       />
       <MemoriaDialog
         linha={linhaSelecionada}
+        empresaId={
+          linhaSelecionada?.chaveAcesso
+            ? (contextos[linhaSelecionada.chaveAcesso]?.empresaId ?? null)
+            : null
+        }
         onClose={() => setLinhaSelecionada(null)}
+        onClassificado={() => {
+          setLinhaSelecionada(null);
+          onClassificado();
+        }}
       />
       <EditarIcmsDialog
         linha={linhaEdicao}
+        valorOriginal={
+          linhaEdicao
+            ? (ajustes[`${linhaEdicao.nNF}|${linhaEdicao.cnpjEmitente}`]?.original ?? linhaEdicao.icmsCalculado)
+            : 0
+        }
+        consumoInicial={
+          linhaEdicao ? !!ajustes[`${linhaEdicao.nNF}|${linhaEdicao.cnpjEmitente}`]?.usoConsumo : false
+        }
+        valorConsumo={linhaEdicao ? valorUsoConsumo(linhaEdicao) : null}
+        valoresOrigem={linhaEdicao ? valoresPorOrigem(linhaEdicao) : null}
         onClose={() => setLinhaEdicao(null)}
-        onSalvar={async (valor, motivo) => {
+        onSalvar={async (valor, motivo, usoConsumo) => {
           if (!linhaEdicao) return;
-          await salvarAjuste(linhaEdicao, valor, motivo);
+          await salvarAjuste(linhaEdicao, valor, motivo, usoConsumo);
           setLinhaEdicao(null);
         }}
       />
-      <Dialog open={dialogEmpresaAberto} onOpenChange={setDialogEmpresaAberto}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Selecionar empresa</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3 text-sm">
-            <p className="text-xs text-muted-foreground">
-              Não foi possível identificar a empresa pelo extrato (IE: {ie || "—"}).
-              Escolha a empresa cadastrada para salvar esta auditoria no histórico.
-            </p>
-            <Select value={empresaIdSelecionada} onValueChange={setEmpresaIdSelecionada}>
-              <SelectTrigger>
-                <SelectValue placeholder="Selecione…" />
-              </SelectTrigger>
-              <SelectContent>
-                {empresas.map((e) => (
-                  <SelectItem key={e.id} value={e.id}>
-                    {e.razao_social}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline" disabled={salvandoHistorico}>Cancelar</Button>
-            </DialogClose>
-            <Button
-              disabled={!empresaIdSelecionada || salvandoHistorico}
-              onClick={() => salvarNoHistorico(empresaIdSelecionada)}
-            >
-              {salvandoHistorico ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
-              Salvar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
@@ -1280,11 +1170,18 @@ function fmtChave(chave?: string) {
 
 function MemoriaDialog({
   linha,
+  empresaId,
   onClose,
+  onClassificado,
 }: {
   linha: LinhaConferencia | null;
+  empresaId: string | null;
   onClose: () => void;
+  onClassificado: () => void;
 }) {
+  const [classificando, setClassificando] = useState<{ ncm: string; descricao: string } | null>(
+    null,
+  );
   const open = linha !== null;
   const m = linha?.memoria;
   const diffOk = linha ? Math.abs(linha.diferenca) < 1 : false;
@@ -1332,7 +1229,42 @@ function MemoriaDialog({
                 </div>
               )}
 
-              {/* Base de cálculo + aplicação MVA — só se suportado e sem ST retida */}
+              {m.ncmsPendentes && m.ncmsPendentes.length > 0 && (
+                <section className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    NCMs não classificados para a empresa
+                  </div>
+                  <ul className="divide-y rounded-md border">
+                    {m.ncmsPendentes.map((p) => (
+                      <li key={p.ncm} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <span>
+                          <span className="font-mono text-xs">{p.ncm}</span>
+                          <span className="ml-2 text-xs text-muted-foreground">{p.descricao}</span>
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!empresaId}
+                          onClick={() => setClassificando(p)}
+                        >
+                          Classificar agora
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                  {!empresaId && (
+                    <p className="text-xs text-muted-foreground">
+                      Cadastre a empresa destinatária para classificar os NCMs.
+                    </p>
+                  )}
+                </section>
+              )}
+
+              {m.itensCalculo && m.itensCalculo.length > 0 && (
+                <ItensCalculoTabela itens={m.itensCalculo} />
+              )}
+
+              {/* Detalhamento estruturado da nota inteira por fórmula */}
               {m.suportado && !m.stJaRetidaNaOrigem && m.formulaCodigo === "ST_PESO_LEGISLACAO" && m.pesoLegis && (
                 <MemoriaPesoLegislacao pesoLegis={m.pesoLegis} aliquotaPct={m.aliquotaInternaPct} />
               )}
@@ -1345,68 +1277,12 @@ function MemoriaDialog({
                 <MemoriaIcmsAntecipado antecipacao={m.antecipacao} />
               )}
 
-              {m.suportado && !m.stJaRetidaNaOrigem && m.formulaCodigo !== "FLUXO_VISUAL" && m.formulaCodigo !== "ST_PESO_LEGISLACAO" && m.formulaCodigo !== "USO_E_CONSUMO" && m.formulaCodigo !== "ICMS_ANTECIPADO" && (
-                <>
-                  <section className="space-y-2">
-                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Base de cálculo
-                    </div>
-                    <div className="rounded-md border bg-muted/30 p-3 font-mono text-xs">
-                      <CalcRow label="Valor dos produtos (vProd)" sign="+" value={m.baseBrutaDetalhe.vProd} />
-                      <CalcRow label="IPI (vIPI)" sign="+" value={m.baseBrutaDetalhe.vIPI} />
-                      <CalcRow label="Frete (vFrete)" sign="+" value={m.baseBrutaDetalhe.vFrete} />
-                      <CalcRow label="Seguro (vSeg)" sign="+" value={m.baseBrutaDetalhe.vSeg} />
-                      <CalcRow label="Outros (vOutro)" sign="+" value={m.baseBrutaDetalhe.vOutro} />
-                      <CalcRow label="Descontos (vDesc)" sign="−" value={m.baseBrutaDetalhe.vDesc} />
-                      <div className="my-1 border-t border-border" />
-                      <CalcRow label="Base bruta" sign="=" value={m.baseBruta} bold />
-                    </div>
-                  </section>
-
-                  <section className="space-y-2">
-                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Aplicação da MVA e alíquota
-                    </div>
-                    <div className="rounded-md border bg-muted/30 p-3 font-mono text-xs">
-                      <CalcRow label="Base bruta" value={m.baseBruta} />
-                      <CalcRow
-                        label={`× (1 + MVA ajustada)  (MVA aj. = ${m.mvaAjustadaPct.toFixed(2)}%)`}
-                        rawRight={`× ${(1 + m.mvaAjustadaPct / 100).toFixed(4)}`}
-                      />
-                      <div className="my-1 border-t border-border" />
-                      <CalcRow label="Base ST" value={m.baseST} />
-                      <CalcRow
-                        label="× Alíquota interna PE"
-                        rawRight={`× ${m.aliquotaInternaPct.toFixed(2)}%`}
-                      />
-                      <div className="my-1 border-t border-border" />
-                      <CalcRow label="ICMS total na operação interna" value={m.icmsTotal} />
-                      <CalcRow
-                        label="− ICMS destacado na origem (vICMS)"
-                        sign="−"
-                        value={m.vICMSOrigem}
-                      />
-                      <div className="my-1 border-t border-border" />
-                      <CalcRow
-                        label="ICMS antecipado calculado"
-                        sign="="
-                        value={m.icmsAntecipado}
-                        bold
-                      />
-                    </div>
-                  </section>
-                </>
-              )}
-
               {m.suportado && m.dataDocumento && (
                 <section className="space-y-3">
-                  <KV label="Data de emissão" value={m.dataDocumento} />
-                  {(m.trace ?? []).map((p, i) => (
-                    <div key={i} className="space-y-1 border-b border-border py-2">
-                      <div className="flex justify-between gap-3"><span>{p.passo}</span><span className="font-mono shrink-0">{fmtBRL(p.valor)}</span></div>
-                      {p.fundamento && <FonteLegal {...p.fundamento} />}
-                    </div>
-                  ))}
+                  <KV
+                    label="Data de emissão"
+                    value={m.dataDocumento.split("-").reverse().join("/")}
+                  />
                   {m.avisos?.map((aviso, i) => <p key={i} className="text-muted-foreground">{aviso}</p>)}
                   {m.recolhimento && <><KV label="Código de receita" value={m.recolhimento.codigoReceita} /><p>{m.recolhimento.prazo}</p><FonteLegal {...m.recolhimento.fundamento} /></>}
                 </section>
@@ -1437,7 +1313,6 @@ function MemoriaDialog({
                 </div>
                 {!diffOk && (
                   <p className="text-xs text-muted-foreground">
-                    {/* Diferença = calculado − SEFAZ: negativa quer dizer que a SEFAZ cobrou mais. */}
                     {linha.diferenca < 0
                       ? "SEFAZ cobrou a mais do que o calculado."
                       : "SEFAZ cobrou a menos do que o calculado."}
@@ -1445,20 +1320,23 @@ function MemoriaDialog({
                 )}
               </section>
 
-              {/* Trace passo a passo — só para lógicas que NÃO têm renderização estruturada */}
-              {m.trace && m.trace.length > 0 && m.formulaCodigo !== "ST_PESO_LEGISLACAO" && m.formulaCodigo !== "USO_E_CONSUMO" && m.formulaCodigo !== "ICMS_ANTECIPADO" && (
+              {/* Trace passo a passo (ST por peso da nota inteira tem renderização estruturada) */}
+              {m.trace && m.trace.length > 0 && !(m.formulaCodigo === "ST_PESO_LEGISLACAO" && m.pesoLegis) && (
                 <section className="space-y-2">
                   <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     Memória passo a passo
                   </div>
                   <div className="rounded-md border bg-muted/30 p-3 font-mono text-xs space-y-0.5">
                     {m.trace.map((p, i) => (
-                      <div key={i} className="flex items-baseline justify-between gap-4">
-                        <span>
-                          <span className="font-semibold">{p.passo}</span>
-                          <span className="text-muted-foreground"> — {p.detalhe}</span>
-                        </span>
-                        <span className="tabular-nums">{fmtNum(p.valor)}</span>
+                      <div key={i} className="space-y-1">
+                        <div className="flex items-baseline justify-between gap-4">
+                          <span className="whitespace-pre-wrap">
+                            <span className="font-semibold">{p.passo}</span>
+                            {p.detalhe && <span className="text-muted-foreground"> — {p.detalhe}</span>}
+                          </span>
+                          <span className="tabular-nums">{fmtNum(p.valor)}</span>
+                        </div>
+                        {p.fundamento && <FonteLegal {...p.fundamento} />}
                       </div>
                     ))}
                   </div>
@@ -1491,6 +1369,19 @@ function MemoriaDialog({
               </DialogClose>
             </DialogFooter>
           </>
+        )}
+        {classificando && empresaId && (
+          <ClassificarNcmDialog
+            empresaId={empresaId}
+            ncm={classificando.ncm}
+            descricao={classificando.descricao || null}
+            open
+            onOpenChange={(o) => !o && setClassificando(null)}
+            onSalvo={() => {
+              setClassificando(null);
+              onClassificado();
+            }}
+          />
         )}
       </DialogContent>
     </Dialog>
@@ -1849,24 +1740,45 @@ function MemoriaIcmsAntecipado({
 
 function EditarIcmsDialog({
   linha,
+  valorOriginal,
+  consumoInicial,
+  valorConsumo,
+  valoresOrigem,
   onClose,
   onSalvar,
 }: {
   linha: LinhaConferencia | null;
+  /** Valor calculado antes de qualquer ajuste manual. */
+  valorOriginal: number;
+  consumoInicial: boolean;
+  /** ICMS da nota pela lógica de Uso e Consumo (null quando não dá para calcular). */
+  valorConsumo: number | null;
+  /** ICMS com a MVA de montadora e com a dos demais (null quando os NCMs não diferenciam). */
+  valoresOrigem: { montadora: number; demais: number } | null;
   onClose: () => void;
-  onSalvar: (valor: number, motivo: string) => Promise<void>;
+  onSalvar: (valor: number, motivo: string, usoConsumo: boolean) => Promise<void>;
 }) {
   const open = linha !== null;
   const [valor, setValor] = useState("");
   const [motivo, setMotivo] = useState("");
   const [salvando, setSalvando] = useState(false);
+  const [usoConsumo, setUsoConsumo] = useState(false);
+  const fmtCampo = (n: number) => n.toFixed(2).replace(".", ",");
 
   useEffect(() => {
     if (linha) {
-      setValor(linha.icmsCalculado.toFixed(2).replace(".", ","));
+      setValor(fmtCampo(linha.icmsCalculado));
       setMotivo("");
+      setUsoConsumo(consumoInicial);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linha]);
+
+  function alternarConsumo(marcado: boolean) {
+    setUsoConsumo(marcado);
+    if (marcado && valorConsumo !== null) setValor(fmtCampo(valorConsumo));
+    if (!marcado) setValor(fmtCampo(valorOriginal));
+  }
 
   if (!linha) {
     return (
@@ -1878,7 +1790,8 @@ function EditarIcmsDialog({
 
   const novoValor = parseInputNumber(valor);
   const valorValido = Number.isFinite(novoValor) && novoValor >= 0;
-  const alterado = valorValido && Math.abs(novoValor - linha.icmsCalculado) > 0.0001;
+  const alterado =
+    valorValido && (Math.abs(novoValor - linha.icmsCalculado) > 0.0001 || usoConsumo !== consumoInicial);
   const motivoOk = motivo.trim().length > 0;
   const podeSalvar = alterado && motivoOk && !salvando;
 
@@ -1893,6 +1806,54 @@ function EditarIcmsDialog({
             <div className="flex justify-between"><span className="text-muted-foreground">Valor atual</span><span className="tabular-nums font-medium">{fmtBRL(linha.icmsCalculado)}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">ICMS SEFAZ</span><span className="tabular-nums">{fmtBRL(linha.icmsSefaz)}</span></div>
           </div>
+          <label className="flex items-start gap-2 rounded-md border p-3 cursor-pointer">
+            <Checkbox
+              checked={usoConsumo}
+              onCheckedChange={(v) => alternarConsumo(v === true)}
+              className="mt-0.5"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-xs font-medium">É uso e consumo</span>
+              <span className="block text-[11px] text-muted-foreground">
+                {valorConsumo !== null
+                  ? `Recalcula a nota pela lógica de Uso e Consumo (DIFAL do XML): ${fmtBRL(valorConsumo)}.`
+                  : "Não foi possível calcular Uso e Consumo para esta nota; informe o valor manualmente."}
+              </span>
+            </span>
+          </label>
+          {valoresOrigem && !usoConsumo && (
+            <div className="space-y-2 rounded-md border p-3">
+              <span className="block text-xs font-medium">Origem da mercadoria (MVA)</span>
+              <span className="block text-[11px] text-muted-foreground">
+                Esta nota tem NCM com MVA própria de montadora. Use quando a origem for diferente
+                do cadastro de montadoras do perfil fiscal.
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setValor(fmtCampo(valoresOrigem.montadora));
+                    if (!motivo.trim()) setMotivo("Mercadoria vinda da montadora: MVA de montadora.");
+                  }}
+                >
+                  Montadora: {fmtBRL(valoresOrigem.montadora)}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setValor(fmtCampo(valoresOrigem.demais));
+                    if (!motivo.trim()) setMotivo("Fornecedor que não é montadora: MVA dos demais fornecedores.");
+                  }}
+                >
+                  Demais fornecedores: {fmtBRL(valoresOrigem.demais)}
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="space-y-1.5">
             <label className="text-xs font-medium">Novo ICMS XML (R$)</label>
             <Input
@@ -1926,7 +1887,7 @@ function EditarIcmsDialog({
             onClick={async () => {
               setSalvando(true);
               try {
-                await onSalvar(novoValor, motivo.trim());
+                await onSalvar(novoValor, motivo.trim(), usoConsumo);
               } finally {
                 setSalvando(false);
               }
@@ -1938,5 +1899,60 @@ function EditarIcmsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+
+/** Cálculo item a item: NCM (e prefixo casado), lógica do NCM na empresa e valor. */
+function ItensCalculoTabela({ itens }: { itens: ItemCalculado[] }) {
+  return (
+    <section className="space-y-2">
+      <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        Cálculo por item
+      </div>
+      <div className="overflow-x-auto rounded-md border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Item</TableHead>
+              <TableHead>Descrição</TableHead>
+              <TableHead>NCM</TableHead>
+              <TableHead>Lógica</TableHead>
+              <TableHead className="text-right">ICMS</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {itens.map((it) => (
+              <TableRow key={it.numero}>
+                <TableCell className="text-xs">{it.numero}</TableCell>
+                <TableCell className="max-w-48 truncate text-xs" title={it.descricao}>
+                  {it.descricao || "—"}
+                </TableCell>
+                <TableCell className="font-mono text-xs">
+                  {it.ncm}
+                  {it.ncmCasado !== it.ncm.replace(/\D/g, "") && (
+                    <span className="block text-muted-foreground">via {it.ncmCasado}</span>
+                  )}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {it.tipo === "SEM_COBRANCA" ? (
+                    <>
+                      Sem cobrança
+                      <span className="block text-muted-foreground">{it.fundamento}</span>
+                    </>
+                  ) : (
+                    it.logicaNome
+                  )}
+                </TableCell>
+                <TableCell className="text-right text-xs tabular-nums">
+                  {fmtBRL(it.valor)}
+                  {it.rateado && <span className="block text-muted-foreground">rateado</span>}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </section>
   );
 }

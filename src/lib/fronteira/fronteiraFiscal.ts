@@ -1,5 +1,3 @@
-// Constantes — MVP só baterias NCM 8507
-const ALIQUOTA_INTERNA_PE = 0.205;
 import {
   fluxoValido,
   avaliarFluxoDetalhado,
@@ -15,9 +13,11 @@ import {
   type XmlNode,
 } from "./xml-doc";
 import {
-  resolverFluxoNcm,
-  type OverrideFluxoNcm,
-} from "./resolver-fluxo-ncm";
+  calcularNotaPorItem,
+  type ContextoDaNota,
+  type DadosCalculoPorItem,
+  type ItemCalculado,
+} from "./calculo-nota-por-item";
 import {
   calcularAntecipacao,
   r2 as r2Oficial,
@@ -26,8 +26,6 @@ import {
 
 import { montarEntradaOficial, aliquotaInterestadualItem, aliquotaInternaItem, type ContextoEntrada, type ItemEntrada } from "./fiscal-pe/entrada-motor";
 
-const MVA_AJUSTADA_BATERIAS = 1.0095;
-const NCMS_SUPORTADOS = ['85071010', '85071020', '85071090'];
 
 /**
  * Divisor da lógica "Uso e Consumo" (operação "por dentro").
@@ -93,6 +91,8 @@ export interface NotaXML {
   vBCST?: number;
   /** Árvore XML completa da nota, usada pelos campos configuráveis. */
   doc?: XmlNode;
+  /** CRT do emitente (1 ou 2 = Simples Nacional). */
+  crtEmitente?: number;
 }
 
 
@@ -192,6 +192,10 @@ export interface MemoriaCalculo {
     ok: boolean;
     erro?: string;
   };
+  /** Cálculo item a item: lógica do NCM de cada item e valor (empresa_ncm_calculo). */
+  itensCalculo?: ItemCalculado[];
+  /** NCMs que deixaram a nota pendente por falta de classificação na empresa. */
+  ncmsPendentes?: Array<{ ncm: string; descricao: string }>;
 }
 
 export interface LinhaConferencia {
@@ -238,34 +242,10 @@ export interface ResultadoConferencia {
 // Lógicas de Cálculo configuráveis (ex.: "Cálculo 1" = ST_PESO_LEGISLACAO)
 // ────────────────────────────────────────────────────────────────────
 export interface ProcessarOpcoes {
-  memoriasOficiais?: Record<string, MemoriaCalculo>;
-  logica?: {
-    formula_codigo: string;
-    parametros: Record<string, unknown>;
-    fluxo?: unknown;
-  };
-  inputsUsuario?: Record<string, number>;
-  /**
-   * Fórmulas próprias por NCM (linhas de `logica_ncm_legislacao` da lógica).
-   * Quando o NCM predominante da nota casar com uma linha vigente que tenha
-   * `fluxo` válido, esse fluxo substitui o fluxograma padrão da lógica.
-   */
-  fluxosPorNcm?: OverrideFluxoNcm[];
-  /** Catálogo de campos do XML (tabela public.campos_xml) usado pelos fluxos. */
-  camposXml?: CampoXmlDef[];
-
-  /** Data (YYYY-MM-DD) usada para checar vigência dos overrides. */
-  dataReferencia?: string;
-  /**
-   * Mapa NCM → R$/kg (legislação) cadastrado para a lógica selecionada.
-   * Sobreposto por `legislacoesManuais` (por NF) quando informado.
-   */
-  ncmLegislacoes?: Map<string, number>;
-  /**
-   * Mapa chaveNF (`${nNF}|${cnpjEmitente}`) → Map<NCM, R$/kg> com overrides
-   * digitados pelo usuário na tela de pendências.
-   */
-  legislacoesManuaisPorNF?: Map<string, Map<string, number>>;
+  /** Lógicas, vínculos NCM → lógica das empresas e tabelas carregados no servidor. */
+  dados: DadosCalculoPorItem;
+  /** Empresa destinatária e perfil fiscal vigente de cada nota, por chave de acesso. */
+  contextos: Record<string, ContextoDaNota>;
 }
 
 /**
@@ -286,6 +266,9 @@ export interface ItemXML {
   /** Valor total do item (prod > vProd) — usado para achar o NCM predominante. */
   vProdItem?: number;
   entradaFiscal?: ItemEntrada;
+  /** pICMSST e vICMSST do grupo ICMS do item (ST destacada pelo remetente). */
+  aliquotaIcmsSt?: number;
+  valorIcmsSt?: number;
 }
 
 /**
@@ -572,46 +555,6 @@ export function calcularPorUsoConsumo(nota: NotaXML, _parametros: { difal_percen
 }
 
 /**
- * Para cada NF, lista os NCMs presentes no XML que NÃO estão cadastrados
- * no mapa de legislações da lógica.
- */
-export interface PendenciaNCM {
-  chaveNF: string;        // `${nNF}|${cnpjEmitente}`
-  nNF: string;
-  cnpjEmitente: string;
-  nomeEmitente: string;
-  ncm: string;
-  descricaoProduto: string;
-}
-
-export function listarNCMsPendentes(
-  xmls: NotaXML[],
-  ncmLegislacoes: Map<string, number>,
-): PendenciaNCM[] {
-  const pendencias: PendenciaNCM[] = [];
-  const vistos = new Set<string>();
-  for (const x of xmls) {
-    const itens = x.itens ?? [];
-    for (const it of itens) {
-      const k = `${x.nNF}|${x.cnpjEmitente}|${it.ncm}`;
-      if (vistos.has(k)) continue;
-      vistos.add(k);
-      if (!ncmLegislacoes.has(it.ncm)) {
-        pendencias.push({
-          chaveNF: `${x.nNF}|${x.cnpjEmitente}`,
-          nNF: x.nNF,
-          cnpjEmitente: x.cnpjEmitente,
-          nomeEmitente: x.nomeEmitente,
-          ncm: it.ncm,
-          descricaoProduto: it.xProd ?? '',
-        });
-      }
-    }
-  }
-  return pendencias;
-}
-
-/**
  * Valida inputs do usuário contra o conjunto de XMLs.
  * Para ST_PESO_LEGISLACAO:
  *   - quantidade_bateria == soma de qCom de todos os itens
@@ -767,6 +710,8 @@ export function parseXMLNFe(xmlString: string): NotaXML | null {
         vProdItem: numeroDeTexto(textoDe(filho(p, "vProd"))) ?? 0,
         pesoUnitarioKg: extrairPesoUnitarioInfAdProd(infAd),
         infAdProd: infAd,
+        aliquotaIcmsSt: ic("pICMSST"),
+        valorIcmsSt: ic("vICMSST"),
       };
     })
     .filter((it) => it.ncm);
@@ -817,6 +762,7 @@ export function parseXMLNFe(xmlString: string): NotaXML | null {
     vBC: getNum("total>ICMSTot>vBC"),
     vBCST: getNum("total>ICMSTot>vBCST"),
     doc,
+    crtEmitente: numeroDeTexto(get("emit>CRT")) ?? undefined,
   };
 }
 
@@ -825,63 +771,6 @@ export function deveProcessarArquivo(nome: string): boolean {
   if (!nome.toLowerCase().endsWith('.xml')) return false;
   const lower = nome.toLowerCase();
   return !lower.includes('_cienc') && !lower.includes('_mdf');
-}
-
-export function calcularMemoria(nota: NotaXML): MemoriaCalculo {
-  const baseBrutaDetalhe = {
-    vProd: nota.vProd, vIPI: nota.vIPI, vDesc: nota.vDesc,
-    vFrete: nota.vFrete, vSeg: nota.vSeg, vOutro: nota.vOutro,
-  };
-  const baseBruta = nota.vProd + nota.vIPI - nota.vDesc
-                  + nota.vFrete + nota.vSeg + nota.vOutro;
-  const ehBateria = nota.ncmsTodos.some(ncm => NCMS_SUPORTADOS.includes(ncm));
-  if (!ehBateria) {
-    return {
-      suportado: false,
-      motivoNaoSuportado: `NCM ${nota.ncmsTodos.join(', ') || '(vazio)'} não suportado neste MVP (apenas NCM 8507 — baterias)`,
-      baseBruta, baseBrutaDetalhe,
-      mvaAjustadaPct: 0, baseST: 0,
-      aliquotaInternaPct: ALIQUOTA_INTERNA_PE * 100,
-      icmsTotal: 0, vICMSOrigem: nota.vICMS,
-      icmsAntecipado: 0,
-      stJaRetidaNaOrigem: false,
-      cstsEncontrados: nota.cstICMS, vST: nota.vST,
-    };
-  }
-  const stJaRetida = nota.vST > 0
-    || nota.cstICMS.some(cst => ['10','30','60','70'].includes(cst));
-  if (stJaRetida) {
-    return {
-      suportado: true,
-      motivoNaoSuportado: 'ICMS-ST já retido na origem pelo emitente — SEFAZ-PE não cobra antecipação',
-      baseBruta, baseBrutaDetalhe,
-      mvaAjustadaPct: MVA_AJUSTADA_BATERIAS * 100,
-      baseST: 0,
-      aliquotaInternaPct: ALIQUOTA_INTERNA_PE * 100,
-      icmsTotal: 0, vICMSOrigem: nota.vICMS,
-      icmsAntecipado: 0,
-      stJaRetidaNaOrigem: true,
-      cstsEncontrados: nota.cstICMS, vST: nota.vST,
-    };
-  }
-  const baseST = baseBruta * (1 + MVA_AJUSTADA_BATERIAS);
-  const icmsTotal = baseST * ALIQUOTA_INTERNA_PE;
-  const icmsAntecipado = Math.max(0, icmsTotal - nota.vICMS);
-  return {
-    suportado: true,
-    baseBruta, baseBrutaDetalhe,
-    mvaAjustadaPct: MVA_AJUSTADA_BATERIAS * 100,
-    baseST,
-    aliquotaInternaPct: ALIQUOTA_INTERNA_PE * 100,
-    icmsTotal, vICMSOrigem: nota.vICMS,
-    icmsAntecipado,
-    stJaRetidaNaOrigem: false,
-    cstsEncontrados: nota.cstICMS, vST: nota.vST,
-  };
-}
-
-export function calcularICMSAntecipado(nota: NotaXML): number {
-  return calcularMemoria(nota).icmsAntecipado;
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -1043,48 +932,21 @@ function docDoItem(doc: XmlNode, det: XmlNode, fracaoPeso: number): XmlNode {
   return isolado;
 }
 
-export function calcularFluxoPorItem(
-  nota: NotaXML,
-  fluxoDoNcm: (ncm: string) => unknown,
-  campos: CampoXmlDef[],
-): MemoriaCalculo {
+/**
+ * Mini-nota do item `numeroItem` (nItem do XML): o documento mantém só aquele <det>, os totais
+ * passam a ser os do item e o peso é rateado pela quantidade. Nota com um só item é ela mesma.
+ * null quando não há árvore XML para isolar o item.
+ */
+export function miniNotaDoItem(nota: NotaXML, numeroItem: number): NotaXML | null {
   const dets = nota.doc ? selecionarTodos(nota.doc, "det") : [];
-  if (!campos.length || !nota.doc || dets.length <= 1) {
-    return calcularPorFluxo(nota, fluxoDoNcm(ncmPredominanteDaNota(nota)), campos);
-  }
+  if (dets.length === 1) return nota;
+  if (!nota.doc || dets.length === 0) return (nota.itens ?? []).length <= 1 ? nota : null;
+  const det = dets.find((d) => Number(d.atributos.nItem ?? 0) === numeroItem);
+  if (!det) return null;
   const qtd = dets.map((d) => numFilho(d, ["prod", "qCom"]));
   const qtdTotal = qtd.reduce((s, x) => s + x, 0);
-  let total = 0;
-  const trace: NonNullable<MemoriaCalculo["trace"]> = [];
-  let base: MemoriaCalculo | null = null;
-  for (let i = 0; i < dets.length; i++) {
-    const det = dets[i];
-    const ncm = textoDe(det.filhos.find((f) => f.nome === "prod")?.filhos.find((f) => f.nome === "NCM") ?? null);
-    const xProd = textoDe(det.filhos.find((f) => f.nome === "prod")?.filhos.find((f) => f.nome === "xProd") ?? null);
-    const fracao = qtdTotal > 0 ? qtd[i] / qtdTotal : 1 / dets.length;
-    const notaItem: NotaXML = { ...nota, doc: docDoItem(nota.doc, det, fracao) };
-    const m = calcularPorFluxo(notaItem, fluxoDoNcm(ncm), campos);
-    if (!m.suportado) {
-      return { ...m, motivoNaoSuportado: `Item ${i + 1} (${xProd || ncm}): ${m.motivoNaoSuportado}` };
-    }
-    base ??= m;
-    total += m.icmsAntecipado;
-    trace.push({ passo: `■ Item ${i + 1} — ${xProd || "produto"} (NCM ${ncm || "?"})`, detalhe: "", valor: 0 });
-    for (const p of m.trace ?? []) trace.push({ ...p, passo: "  " + p.passo });
-    trace.push({ passo: `= ICMS do item ${i + 1}`, detalhe: "", valor: m.icmsAntecipado });
-  }
-  trace.push({ passo: `Σ Soma do ICMS dos ${dets.length} itens`, detalhe: "", valor: total });
-  const ref = calcularPorFluxo(nota, fluxoDoNcm(ncmPredominanteDaNota(nota)), campos);
-  return {
-    ...(base ?? ref),
-    baseBruta: ref.baseBruta,
-    baseBrutaDetalhe: ref.baseBrutaDetalhe,
-    vICMSOrigem: nota.vICMS,
-    icmsTotal: total,
-    icmsAntecipado: total,
-    trace,
-    fluxo: { resultado: total, ok: true },
-  };
+  const fracao = qtdTotal > 0 ? qtd[dets.indexOf(det)] / qtdTotal : 1 / dets.length;
+  return { ...nota, doc: docDoItem(nota.doc, det, fracao) };
 }
 
 function formatarPeriodo(mmYYYY: string): string {
@@ -1098,12 +960,9 @@ function formatarPeriodo(mmYYYY: string): string {
 /**
  * PONTO ÚNICO DE ESCOLHA DO NCM PARA A FÓRMULA.
  *
- * Hoje o cálculo é POR NOTA, então precisamos eleger um NCM representativo:
+ * Usado só quando a nota não traz os dados fiscais por item (ex.: DANFE em PDF):
  * o NCM do item de MAIOR valor total (`prod > vProd`). Havendo empate ou
  * ausência de valores, cai para o primeiro item / primeiro NCM da nota.
- *
- * Se no futuro o cálculo passar a ser POR ITEM, basta deixar de usar esta
- * função e chamar `resolverFluxoNcm` com o NCM de cada item.
  */
 export function ncmPredominanteDaNota(nota: NotaXML): string {
   let melhor = "";
@@ -1119,30 +978,8 @@ export function ncmPredominanteDaNota(nota: NotaXML): string {
 export function conferir(
   extrato: ExtratoSefaz,
   xmls: NotaXML[],
-  opcoes?: ProcessarOpcoes,
+  opcoes: ProcessarOpcoes,
 ): ResultadoConferencia {
-  const formulaCodigo = opcoes?.logica?.formula_codigo;
-  const temFluxo = fluxoValido(parseFluxo(opcoes?.logica?.fluxo));
-  const usarPesoLegis =
-    !temFluxo &&
-    formulaCodigo === "ST_PESO_LEGISLACAO" &&
-    opcoes?.ncmLegislacoes !== undefined;
-  const usarUsoConsumo = !temFluxo && formulaCodigo === "USO_E_CONSUMO";
-  const usarIcmsAntecipado = !temFluxo && formulaCodigo === "ICMS_ANTECIPADO";
-  // Quando a lógica tem fluxograma montado, ele tem precedência sobre a
-  // fórmula fixa. Lógicas legadas sem fluxo seguem o caminho antigo.
-  const usarFluxo =
-    formulaCodigo === "FLUXO_VISUAL" ||
-    fluxoValido(parseFluxo(opcoes?.logica?.fluxo));
-  const params = (opcoes?.logica?.parametros ?? {}) as {
-    aliquota_interna?: number;
-    difal_percentual?: number;
-  };
-  const difalPctUsoConsumo = Number(params.difal_percentual ?? 0);
-  const baseLegis = opcoes?.ncmLegislacoes ?? new Map<string, number>();
-  const overridesPorNF = opcoes?.legislacoesManuaisPorNF ?? new Map();
-  const fluxoJson = opcoes?.logica?.fluxo;
-
   const chave = (n: string, c: string) => `${n}|${c}`;
   const indexXML = new Map<string, NotaXML>();
   for (const x of xmls) indexXML.set(chave(x.nNF, x.cnpjEmitente), x);
@@ -1159,35 +996,8 @@ export function conferir(
       continue;
     }
     xmlsUsados++;
-    let memoria: MemoriaCalculo;
-    if (usarPesoLegis) {
-      // Mescla legislações base com overrides desta NF
-      const chaveNF = chave(notaSefaz.nNF, notaSefaz.cnpjEmitente);
-      const overrides = overridesPorNF.get(chaveNF) as Map<string, number> | undefined;
-      const legisFinais = new Map(baseLegis);
-      if (overrides) for (const [k, v] of overrides) legisFinais.set(k, v);
-      memoria = calcularPorLogicaSTPeso(
-        xml,
-        { aliquota_interna: params.aliquota_interna ?? 20.5 },
-        legisFinais,
-      );
-    } else if (usarUsoConsumo) {
-      memoria = opcoes?.memoriasOficiais?.[xml.chaveAcesso] ?? calcularPorUsoConsumo(xml, { difal_percentual: difalPctUsoConsumo });
-    } else if (usarIcmsAntecipado) {
-      memoria = opcoes?.memoriasOficiais?.[xml.chaveAcesso] ?? calcularPorIcmsAntecipado(xml, {
-        aliquota_interna: params.aliquota_interna ?? 20.5,
-      });
-    } else if (usarFluxo) {
-      memoria = calcularFluxoPorItem(xml, (ncm) =>
-        resolverFluxoNcm({
-          ncm,
-          fluxoPadrao: parseFluxo(fluxoJson),
-          overrides: opcoes?.fluxosPorNcm ?? [],
-          dataReferencia: opcoes?.dataReferencia,
-        }), opcoes?.camposXml ?? []);
-    } else {
-      memoria = calcularMemoria(xml);
-    }
+    // Cada item pela lógica do seu NCM na empresa destinatária; a comparação com a SEFAZ é por nota.
+    const memoria = calcularNotaPorItem(xml, opcoes.dados, opcoes.contextos[xml.chaveAcesso]);
     const suportado = memoria.suportado;
     if (!suportado) notasNaoSuportadas++;
     linhas.push({
@@ -1233,7 +1043,7 @@ export async function processar(
   arquivoPDF: File,
   arquivosNotas: File[]
   ,
-  opcoes?: ProcessarOpcoes
+  opcoes: ProcessarOpcoes
 ): Promise<ResultadoConferencia> {
   // Lazy-load libs pesadas só quando o usuário processa de fato
   const [pdfjs, { default: JSZip }, { default: pdfWorkerUrl }] = await Promise.all([
@@ -1260,6 +1070,7 @@ export async function processar(
   return conferir(extrato, xmls, opcoes);
 }
 
+const cacheDanfe = new Map<string, NotaXML | null>();
 
 export async function textoDePdf(buf: ArrayBuffer): Promise<string> {
   const [pdfjs, { default: pdfWorkerUrl }] = await Promise.all([
@@ -1275,8 +1086,6 @@ export async function textoDePdf(buf: ArrayBuffer): Promise<string> {
   }
   return texto;
 }
-
-const cacheDanfe = new Map<string, NotaXML | null>();
 
 /** Lê um DANFE em PDF e converte em NotaXML (IA na função fronteira-ia). */
 async function parseDanfePdf(nome: string, buf: ArrayBuffer): Promise<NotaXML | null> {
@@ -1297,7 +1106,10 @@ async function parseDanfePdf(nome: string, buf: ArrayBuffer): Promise<NotaXML | 
 }
 
 /** Parser leve só para validação prévia (sem processar extrato). Aceita XML, PDF (DANFE) e ZIP. */
-export async function parseArquivosXML(arquivos: File[]): Promise<NotaXML[]> {
+export async function parseArquivosXML(
+  arquivos: File[],
+  { lerDanfes = true }: { lerDanfes?: boolean } = {},
+): Promise<NotaXML[]> {
   const { default: JSZip } = await import('jszip');
   const xmls: NotaXML[] = [];
   const add = (n: NotaXML | null, nome: string) => {
@@ -1323,7 +1135,7 @@ export async function parseArquivosXML(arquivos: File[]): Promise<NotaXML[]> {
       add(parseXMLNFe(await f.text()), f.name);
     }
   }
-  if (pdfs.length) {
+  if (lerDanfes && pdfs.length) {
     const CONCORRENCIA = 6;
     const resultados: Array<NotaXML | null> = new Array(pdfs.length).fill(null);
     let prox = 0;

@@ -9,6 +9,8 @@ export interface ConferenciaNotaExport {
   diferenca: number;
   icmsXmlEditado?: number | null;
   motivoEdicao?: string | null;
+  /** Nota marcada como uso e consumo no ajuste manual. */
+  usoConsumo?: boolean;
 }
 
 export interface ConferenciaExportMeta {
@@ -29,7 +31,7 @@ const fmtCnpj = (c: string) => {
 /** Planilha da conferência (extrato SEFAZ × XMLs): cabeçalho, totais e uma linha por nota. */
 export async function exportarConferenciaXLSX(notas: ConferenciaNotaExport[], meta: ConferenciaExportMeta) {
   const temEdicoes = notas.some((n) => n.icmsXmlEditado != null);
-  const cabecalho = ["nNF", "CNPJ emitente", "Valor NF", "ICMS SEFAZ", "ICMS XML", "Diferença", ...(temEdicoes ? ["ICMS XML editado", "Motivo"] : [])];
+  const cabecalho = ["nNF", "CNPJ emitente", "Valor NF", "ICMS SEFAZ", "ICMS XML", "Diferença", ...(temEdicoes ? ["ICMS XML editado", "Motivo", "Uso e consumo"] : [])];
   const linhas: (string | number | null)[][] = [
     ["Auditoria ICMS Fronteira — Diretriz"],
     [],
@@ -45,11 +47,11 @@ export async function exportarConferenciaXLSX(notas: ConferenciaNotaExport[], me
     cabecalho,
     ...notas.map((n) => [
       n.nNF, fmtCnpj(n.cnpjEmitente), n.vNF, n.icmsSefaz, n.icmsCalculado, n.diferenca,
-      ...(temEdicoes ? [n.icmsXmlEditado ?? null, n.motivoEdicao ?? ""] : []),
+      ...(temEdicoes ? [n.icmsXmlEditado ?? null, n.motivoEdicao ?? "", n.usoConsumo ? "Sim" : ""] : []),
     ]),
   ];
   const ws = XLSX.utils.aoa_to_sheet(linhas);
-  ws["!cols"] = (temEdicoes ? [12, 24, 16, 16, 16, 16, 18, 42] : [12, 24, 16, 16, 16, 16]).map((wch) => ({ wch }));
+  ws["!cols"] = (temEdicoes ? [12, 24, 16, 16, 16, 16, 18, 42, 14] : [12, 24, 16, 16, 16, 16]).map((wch) => ({ wch }));
   // Formato moeda nas colunas de valor e nos totais
   const moeda = '"R$" #,##0.00;[Red]-"R$" #,##0.00';
   const inicioTabela = 12; // linha (0-based) do cabeçalho

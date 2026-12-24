@@ -139,4 +139,30 @@ describe("adaptação à Plataforma", () => {
     expect(r.linhas.find((l) => l.ncm === "87089990")).toMatchObject({ tratamento: "CALCULADO", logicaNome: "Substituição tributária", diferenca: -20 });
     expect(insightsDasNotas([n("3", 10, 10, null)], regimes, "11/2026")).toBeNull();
   });
+
+  describe("itens guardados com o cálculo por NCM da empresa", () => {
+    const xml = {
+      vDesc: 5, vST: 0,
+      itens: [
+        { ncm: "8708.99.90", xProd: "PARA-CHOQUE", vProdItem: 300, valorIcmsSt: 0, entradaFiscal: { numero_item: 1, cfop: "6.102" } },
+        { ncm: "40111000", xProd: "PNEU", vProdItem: 100, valorIcmsSt: 2, entradaFiscal: { numero_item: 2, cfop: "6949" } },
+      ],
+    } as unknown as NotaXML;
+    const memoria = { itensCalculo: [{ valor: 40.004 }, { valor: 0 }] } as unknown as MemoriaCalculo;
+
+    it("grava ICMS, CFOP, ST retido dos itens e o tratamento de cada item", () => {
+      const g = itensParaGuardar(xml, memoria, 40, true, (i) =>
+        i === 0 ? { tratamento: "CALCULADO", logicaNome: "Autopeças" } : { tratamento: "SEM_COBRANCA", logicaNome: null },
+      )!;
+      expect(g).toMatchObject({ calculada: true, vDesc: 5, vST: 2 });
+      expect(g.itens[0]).toEqual({ ncm: "87089990", descricao: "PARA-CHOQUE", valor: 300, icms: 40, numero: 1, cfop: "6102", tratamento: "CALCULADO", logicaNome: "Autopeças" });
+      expect(g.itens[1]).toMatchObject({ cfop: "6949", tratamento: "SEM_COBRANCA", icms: 0 });
+    });
+
+    it("usa o tratamento gravado na análise por NCM", () => {
+      const g = itensParaGuardar(xml, memoria, 40, true, () => ({ tratamento: "CALCULADO", logicaNome: "Autopeças" }))!;
+      const r = insightsDasNotas([{ ...nota("1", 50, 40), itens: g }], regimes, "11/2026")!;
+      expect(r.linhas.map((l) => [l.ncm, l.logicaNome])).toEqual([["87089990", "Autopeças"], ["40111000", "Autopeças"]]);
+    });
+  });
 });

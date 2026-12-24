@@ -4,8 +4,7 @@
 --     os parâmetros (MVA por alíquota e por origem: montadora × demais) e vigência.
 --  2. Funções para trocar a lógica de um NCM com nova vigência, corrigir datas e
 --     registrar os NCMs novos das auditorias como "A classificar".
---  3. Marcação de uso e consumo nas notas e ajustes, e o resumo do extrato SEFAZ
---     guardado com a auditoria (para o resumo de contestação do PDF).
+--  3. Marcação de uso e consumo nas notas e nos ajustes manuais.
 -- Pode rodar mais de uma vez. Execute no Supabase → SQL Editor
 -- ═══════════════════════════════════════════════════════════════════
 
@@ -154,9 +153,5 @@ GRANT EXECUTE ON FUNCTION public.ff_registrar_ncms_a_classificar(uuid, jsonb) TO
 ALTER TABLE public.ff_conferencia_notas ADD COLUMN IF NOT EXISTS uso_consumo boolean NOT NULL DEFAULT false;
 ALTER TABLE public.ff_ajustes_conferencia ADD COLUMN IF NOT EXISTS uso_consumo boolean NOT NULL DEFAULT false;
 
--- Resumo do extrato SEFAZ da auditoria (total, vencimento e registro de cada nota):
---   {"numero": "10787517-9", "vencimento": "28/12/2026", "total": 219717.47,
---    "notas": [{"registro": "012.6...", "nNF": "220907", "cnpj": "...", "icms": 7135.57}]}
-ALTER TABLE public.ff_sessoes_auditoria ADD COLUMN IF NOT EXISTS extrato jsonb;
 
 NOTIFY pgrst, 'reload schema';
