@@ -14,9 +14,11 @@ import { useAuth } from "@/contexts/AuthContext";
 import { db as supabase } from "@/lib/dp/db";
 import { formatBRL, formatCNPJ, formatDateShort, formatPeriodoFiscal } from "@/lib/fronteira/format";
 import { exportarConferenciaXLSX } from "@/lib/fronteira/exportar";
-import { insightsDasNotas, type ItensGuardados, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
-import { gerarConferenciaPDF, type NotaRelatorio } from "@/lib/fronteira/relatorio-conferencia-pdf";
-import logoRelatorioUrl from "@/assets/logo-diretriz-relatorio.png";
+import { fimDoPeriodo, type ItensGuardados, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
+import type { NotaRelatorio } from "@/lib/fronteira/relatorio-conferencia-pdf";
+import { montarContestacao, type NotaContestacao } from "@/lib/fronteira/contestacao";
+import { gerarContestacaoPDF } from "@/lib/fronteira/relatorio-contestacao-pdf";
+import logoBrancoUrl from "@/assets/logo-diretriz-branco.png";
 import { cn } from "@/lib/utils";
 
 interface SessaoHistoricoRow {
@@ -24,6 +26,7 @@ interface SessaoHistoricoRow {
   created_at: string;
   periodo_fiscal: string;
   numero_extrato: string | null;
+  data_vencimento?: string | null;
   status: string;
   total_casos: number;
   valor_recuperavel: number | null;
@@ -41,19 +44,26 @@ interface NotaSessaoRow {
   icms_xml_editado: number | null;
   motivo_edicao: string | null;
   itens_xml?: ItensGuardados | null;
+  registro?: string | null;
+  contestar?: boolean | null;
+  motivo_sefaz?: string | null;
+  motivo_resumo?: string | null;
+  texto_descricao?: string | null;
 }
 
 const COLUNAS_NOTA = "id,nnf,cnpj_emitente,nome_emitente,valor_nf,icms_sefaz,icms_calculado,diferenca,icms_xml_editado,motivo_edicao";
+const COLUNAS_CONTESTACAO = "registro,contestar,motivo_sefaz,motivo_resumo,texto_descricao";
 const TAMANHO_PAGINA = 1000;
 
 /**
  * Todas as notas da auditoria. O Supabase devolve no máximo 1000 linhas por consulta:
  * busca em páginas para o relatório não sair incompleto. Com `comItens`, traz também os
- * itens guardados (se a coluna ainda não existir no banco, segue sem eles).
+ * itens guardados e as escolhas da contestação (colunas que ainda não existirem no banco
+ * ficam de fora).
  */
 export async function carregarNotasDaSessao(sessaoId: string, comItens = false): Promise<NotaSessaoRow[]> {
   const todas: NotaSessaoRow[] = [];
-  let colunas = comItens ? `${COLUNAS_NOTA},itens_xml` : COLUNAS_NOTA;
+  let colunas = comItens ? `${COLUNAS_NOTA},itens_xml,${COLUNAS_CONTESTACAO}` : COLUNAS_NOTA;
   for (;;) {
     const { data, error } = await supabase
       .from("ff_conferencia_notas")
@@ -62,8 +72,14 @@ export async function carregarNotasDaSessao(sessaoId: string, comItens = false):
       .order("nnf")
       .order("id")
       .range(todas.length, todas.length + TAMANHO_PAGINA - 1);
+    if (error && colunas.includes(COLUNAS_CONTESTACAO) && /registro|contestar|motivo_sefaz|motivo_resumo|texto_descricao/.test(error.message ?? "")) {
+      colunas = colunas.replace(`,${COLUNAS_CONTESTACAO}`, "");
+      todas.length = 0;
+      continue;
+    }
     if (error && colunas !== COLUNAS_NOTA && /itens_xml/.test(error.message ?? "")) {
-      colunas = COLUNAS_NOTA;
+      colunas = colunas.replace(",itens_xml", "");
+      todas.length = 0;
       continue;
     }
     if (error) throw error;
@@ -85,11 +101,28 @@ const paraRelatorio = (n: NotaSessaoRow): NotaRelatorio & { itens: ItensGuardado
   itens: n.itens_xml ?? null,
 });
 
+/** Nota salva → dados da contestação (sem escolha salva, vale a sugestão pelos XMLs). */
+const paraContestacao = (n: NotaSessaoRow): NotaContestacao => ({
+  nNF: n.nnf,
+  registro: n.registro ?? null,
+  nomeEmitente: n.nome_emitente,
+  icmsSefaz: Number(n.icms_sefaz ?? 0),
+  icmsCalculado: Number(n.icms_calculado ?? 0),
+  icmsXmlEditado: n.icms_xml_editado != null ? Number(n.icms_xml_editado) : null,
+  itens: n.itens_xml ?? null,
+  contestacao: n.contestar == null ? null : {
+    contestar: n.contestar,
+    motivo: n.motivo_sefaz ?? undefined,
+    resumo: n.motivo_resumo ?? undefined,
+    texto: n.texto_descricao ?? undefined,
+  },
+});
+
 const nomeArquivo = (razao: string, periodo: string) => {
   const empresa = razao.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
   const d = new Date();
   const p2 = (v: number) => String(v).padStart(2, "0");
-  return `auditoria_${empresa || "empresa"}_${periodo.replace("/", "-")}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`;
+  return `contestacao_icms_fronteira_${empresa || "empresa"}_${periodo.replace("/", "-")}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`;
 };
 
 /**
@@ -107,12 +140,17 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
   const { data, isLoading, error } = useQuery({
     queryKey: ["ff-historico-sessoes", empresaId ?? "todas"],
     queryFn: async (): Promise<SessaoHistoricoRow[]> => {
-      let q = supabase
-        .from("ff_sessoes_auditoria")
-        .select("id, created_at, periodo_fiscal, numero_extrato, status, total_casos, valor_recuperavel, empresa:empresas(id, razao_social, cnpj, inscricao_estadual)")
-        .order("created_at", { ascending: false });
-      if (empresaId) q = q.eq("empresa_id", empresaId);
-      const { data, error } = await q;
+      const buscar = (comVencimento: boolean) => {
+        let q = supabase
+          .from("ff_sessoes_auditoria")
+          .select(`id, created_at, periodo_fiscal, numero_extrato,${comVencimento ? " data_vencimento," : ""} status, total_casos, valor_recuperavel, empresa:empresas(id, razao_social, cnpj, inscricao_estadual)`)
+          .order("created_at", { ascending: false });
+        if (empresaId) q = q.eq("empresa_id", empresaId);
+        return q;
+      };
+      let { data, error } = await buscar(true);
+      // Banco ainda sem a coluna data_vencimento: segue sem ela.
+      if (error && /data_vencimento/.test(error.message ?? "")) ({ data, error } = await buscar(false));
       if (error) throw error;
       return (data ?? []) as unknown as SessaoHistoricoRow[];
     },
@@ -129,36 +167,28 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
     try {
       const [linhas, logo, regimes] = await Promise.all([
         carregarNotasDaSessao(sessao.id, true),
-        fetch(logoRelatorioUrl).then((r) => {
+        fetch(logoBrancoUrl).then((r) => {
           if (!r.ok) throw new Error("Falha ao carregar o logo do relatório");
           return r.arrayBuffer();
         }),
-        // O tratamento por NCM é complementar: sem ele, a análise sai como "sem regime cadastrado".
+        // Regimes por NCM: definem o tipo de cada item (ST, antecipado, uso próprio) e a sugestão do motivo.
         supabase.from("ff_ncms_regimes").select("ncm, regime, vigencia_inicio, vigencia_fim").then(({ data, error }) => {
           if (error) console.error("Regimes de NCM", error);
           return (data ?? []) as RegimeNcm[];
         }),
       ]);
-      const notas = linhas.map(paraRelatorio);
-      let ncms = null;
-      try {
-        ncms = insightsDasNotas(notas, regimes, sessao.periodo_fiscal);
-      } catch (e) {
-        console.error("Erro na análise por NCM", e);
-        toast.warning("Relatório gerado sem a análise por NCM", { description: e instanceof Error ? e.message : String(e) });
-      }
-      const bytes = await gerarConferenciaPDF(
-        notas,
+      const relatorio = montarContestacao(linhas.map(paraContestacao), regimes, fimDoPeriodo(sessao.periodo_fiscal));
+      const bytes = await gerarContestacaoPDF(
+        relatorio,
         {
           razaoSocial: sessao.empresa?.razao_social ?? "",
           cnpj: sessao.empresa?.cnpj,
           inscricaoEstadual: sessao.empresa?.inscricao_estadual,
           periodoFiscal: sessao.periodo_fiscal,
           numeroExtrato: sessao.numero_extrato,
-          dataAuditoria: sessao.created_at,
+          dataVencimento: sessao.data_vencimento ?? null,
         },
-        logo,
-        ncms,
+        new Uint8Array(logo),
       );
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
       if (aba) {
@@ -294,8 +324,8 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
                       variant="ghost"
                       size="sm"
                       className="h-7 px-2"
-                      title="Ver relatório em PDF"
-                      aria-label="Ver relatório em PDF"
+                      title="Ver relatório de contestação (PDF)"
+                      aria-label="Ver relatório de contestação (PDF)"
                       disabled={gerandoPdf !== null}
                       onClick={() => void gerarPdf(s, "ver")}
                     >
@@ -305,8 +335,8 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
                       variant="ghost"
                       size="sm"
                       className="h-7 px-2"
-                      title="Baixar relatório em PDF"
-                      aria-label="Baixar relatório em PDF"
+                      title="Baixar relatório de contestação (PDF)"
+                      aria-label="Baixar relatório de contestação (PDF)"
                       disabled={gerandoPdf !== null}
                       onClick={() => void gerarPdf(s, "baixar")}
                     >

@@ -116,7 +116,9 @@ describe("adaptação à Plataforma", () => {
     const xml = { itens: [{ ncm: "8708.99.90", xProd: "PARA-CHOQUE", vProdItem: 300, qCom: 1 }, { ncm: "40111000", xProd: "PNEU", vProdItem: 100, qCom: 1 }] } as unknown as NotaXML;
     expect(itensParaGuardar(xml, undefined, 50, true)).toEqual({
       calculada: true,
-      itens: [{ ncm: "87089990", descricao: "PARA-CHOQUE", valor: 300, icms: null }, { ncm: "40111000", descricao: "PNEU", valor: 100, icms: null }],
+      itens: [{ ncm: "87089990", descricao: "PARA-CHOQUE", valor: 300, icms: null, cfop: null }, { ncm: "40111000", descricao: "PNEU", valor: 100, icms: null, cfop: null }],
+      vST: 0,
+      vDesc: 0,
     });
     const memoria = { pesoLegis: { itens: [{ bcItem: 30 }, { bcItem: 10 }] } } as unknown as MemoriaCalculo;
     expect(itensParaGuardar(xml, memoria, 50, true)!.itens.map((i) => i.icms)).toEqual([37.5, 12.5]);

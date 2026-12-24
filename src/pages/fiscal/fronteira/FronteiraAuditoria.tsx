@@ -53,6 +53,7 @@ import {
   type LinhaConferencia,
   type NotaXML,
   type PendenciaNCM,
+  type ExtratoSefaz,
 } from "@/lib/fronteira/fronteiraFiscal";
 import { db as supabase } from "@/lib/dp/db";
 import type { LogicaCalculo, NcmLegislacao } from "@/lib/fronteira/logicas-calculo";
@@ -60,7 +61,9 @@ import { parseInputNumber } from "@/lib/fronteira/logicas-calculo";
 import { exportarConferenciaXLSX, type ConferenciaNotaExport } from "@/lib/fronteira/exportar";
 import { FiltroNotasBar } from "@/components/fronteira/FiltroNotasBar";
 import { corDaDiferenca, emCentavos, filtrarNotas, FILTRO_INICIAL, type FiltroNotas } from "@/lib/fronteira/filtro-notas";
-import { itensParaGuardar } from "@/lib/fronteira/insights-ncm";
+import { fimDoPeriodo, itensParaGuardar, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
+import { contestacaoDa, dataISO, type Contestacao } from "@/lib/fronteira/contestacao";
+import { RevisaoContestacao, type NotaRevisao } from "@/components/fronteira/RevisaoContestacao";
 
 
 const fmtBRL = (n: number) =>
@@ -124,6 +127,8 @@ export default function FronteiraAuditoria() {
   const [validandoXml, setValidandoXml] = useState(false);
   // Chaves "nNF|cnpj" presentes no extrato SEFAZ (matching)
   const [sefazChaves, setSefazChaves] = useState<Set<string> | null>(null);
+  // Extrato lido inteiro: registro de cada nota, número do extrato e vencimento vão para a contestação
+  const [extrato, setExtrato] = useState<ExtratoSefaz | null>(null);
   const [lendoPDF, setLendoPDF] = useState(false);
   // Overrides digitados pelo usuário: ncm → R$/kg (uma vez por NCM)
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -211,6 +216,7 @@ export default function FronteiraAuditoria() {
   useEffect(() => {
     if (!pdfFile) {
       setSefazChaves(null);
+      setExtrato(null);
       return;
     }
     let cancelado = false;
@@ -222,10 +228,12 @@ export default function FronteiraAuditoria() {
         const set = new Set<string>();
         for (const n of extrato.notas) set.add(`${n.nNF}|${n.cnpjEmitente}`);
         setSefazChaves(set);
+        setExtrato(extrato);
       } catch (e) {
         if (!cancelado) {
           toast.error("Erro ao ler PDF do extrato", { description: String(e) });
           setSefazChaves(new Set());
+          setExtrato(null);
         }
       } finally {
         if (!cancelado) setLendoPDF(false);
@@ -557,7 +565,7 @@ export default function FronteiraAuditoria() {
         </div>
       )}
 
-      {resultado && !processando && <ResultadoView resultado={resultado} xmls={xmlsParsed} />}
+      {resultado && !processando && <ResultadoView resultado={resultado} xmls={xmlsParsed} extrato={extrato} />}
     </>
   );
 }
@@ -659,7 +667,7 @@ function DropZone({
   );
 }
 
-function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferencia; xmls?: NotaXML[] }) {
+function ResultadoView({ resultado, xmls = [], extrato = null }: { resultado: ResultadoConferencia; xmls?: NotaXML[]; extrato?: ExtratoSefaz | null }) {
   const [linhaSelecionada, setLinhaSelecionada] = useState<LinhaConferencia | null>(null);
   const [linhaEdicao, setLinhaEdicao] = useState<LinhaConferencia | null>(null);
 
@@ -744,6 +752,39 @@ function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferenc
     [linhas],
   );
   const diffOk = Math.abs(diferencaTotal) < 1;
+
+  // ─── Contestação: sugestão pelos XMLs, revisada pela equipe ───
+  const { data: regimes = [] } = useQuery({
+    queryKey: ["ff-ncms-regimes"],
+    queryFn: async (): Promise<RegimeNcm[]> => {
+      const { data, error } = await supabase.from("ff_ncms_regimes").select("ncm, regime, vigencia_inicio, vigencia_fim");
+      if (error) console.error("Regimes de NCM", error);
+      return (data ?? []) as RegimeNcm[];
+    },
+  });
+  const [escolhas, setEscolhas] = useState<Record<string, Partial<Contestacao>>>({});
+  const dataRef = useMemo(() => fimDoPeriodo(normalizarPeriodoFiscal(periodo) ?? ""), [periodo]);
+  const registroPorNota = useMemo(
+    () => new Map((extrato?.notas ?? []).map((n) => [`${n.nNF}|${n.cnpjEmitente}`, n.registro])),
+    [extrato],
+  );
+  const notasRevisao = useMemo<NotaRevisao[]>(() => {
+    const xmlPorChave = new Map(xmls.map((x) => [x.chaveAcesso || `${x.nNF}|${x.cnpjEmitente}`, x]));
+    const xmlPorNota = new Map(xmls.map((x) => [`${x.nNF}|${x.cnpjEmitente}`, x]));
+    return linhas.map((n) => {
+      const chave = `${n.nNF}|${n.cnpjEmitente}`;
+      const xml = (n.chaveAcesso ? xmlPorChave.get(n.chaveAcesso) : undefined) ?? xmlPorNota.get(chave);
+      return {
+        chave,
+        nNF: n.nNF,
+        registro: registroPorNota.get(chave) ?? null,
+        nomeEmitente: n.nomeEmitente ?? null,
+        icmsSefaz: n.icmsSefaz,
+        icmsCalculado: n.icmsCalculado,
+        itens: itensParaGuardar(xml, n.memoria, n.icmsCalculado, n.suportado),
+      };
+    });
+  }, [linhas, xmls, registroPorNota]);
 
   async function salvarAjuste(linha: LinhaConferencia, novoValor: number, motivo: string) {
     const k = `${linha.nNF}|${linha.cnpjEmitente}`;
@@ -849,9 +890,9 @@ function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferenc
       const { data: userData } = await supabase.auth.getUser();
       const periodoFmt = normalizarPeriodoFiscal(periodo) ?? "00/0000";
 
-      const { data: sessao, error: errSes } = await supabase
-        .from("ff_sessoes_auditoria")
-        .insert({
+      const sessaoRow: Record<string, unknown> = {
+          numero_extrato: extrato?.numeroExtrato || null,
+          data_vencimento: dataISO(extrato?.dataVencimento),
           empresa_id: empresaId,
           periodo_fiscal: periodoFmt,
           status: "CONCLUIDA",
@@ -864,19 +905,32 @@ function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferenc
           total_xmls_descartados: resultado.estatisticas.xmlsDescartados,
           concluida_em: new Date().toISOString(),
           created_by: userData.user?.id ?? null,
-        })
-        .select("id")
-        .single();
+      };
+      const inserirSessao = (row: Record<string, unknown>) => supabase.from("ff_sessoes_auditoria").insert(row).select("id").single();
+      let { data: sessao, error: errSes } = await inserirSessao(sessaoRow);
+      // Banco ainda sem a coluna data_vencimento: salva sem ela.
+      if (errSes && /data_vencimento/.test(errSes.message ?? "")) {
+        const { data_vencimento: _, ...semVencimento } = sessaoRow;
+        ({ data: sessao, error: errSes } = await inserirSessao(semVencimento));
+      }
       if (errSes || !sessao) throw errSes ?? new Error("Falha ao criar sessão");
 
       // Itens de cada nota (NCM, produto, valor): alimentam a análise por NCM do relatório em PDF.
       const xmlPorChave = new Map(xmls.map((x) => [x.chaveAcesso || `${x.nNF}|${x.cnpjEmitente}`, x]));
       const xmlPorNota = new Map(xmls.map((x) => [`${x.nNF}|${x.cnpjEmitente}`, x]));
+      const revisaoPorChave = new Map(notasRevisao.map((n) => [n.chave, n]));
       const notasRows = linhas.map((n) => {
         const k = `${n.nNF}|${n.cnpjEmitente}`;
         const aj = ajustes[k];
         const xml = (n.chaveAcesso ? xmlPorChave.get(n.chaveAcesso) : undefined) ?? xmlPorNota.get(k);
+        const rev = revisaoPorChave.get(k);
+        const c = rev ? contestacaoDa({ ...rev, contestacao: escolhas[k] ?? null }, regimes, dataRef) : null;
         return {
+          registro: registroPorNota.get(k) ?? null,
+          contestar: c?.contestar ?? false,
+          motivo_sefaz: c?.contestar ? c.motivo : null,
+          motivo_resumo: c?.contestar ? c.resumo : null,
+          texto_descricao: c?.contestar ? c.texto : null,
           itens_xml: itensParaGuardar(xml, n.memoria, n.icmsCalculado, n.suportado),
           sessao_id: sessao.id,
           nnf: n.nNF,
@@ -891,10 +945,17 @@ function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferenc
         };
       });
       if (notasRows.length > 0) {
-        let { error: errNotas } = await supabase.from("ff_conferencia_notas").insert(notasRows);
+        let rows: Record<string, unknown>[] = notasRows;
+        let { error: errNotas } = await supabase.from("ff_conferencia_notas").insert(rows);
+        // Banco ainda sem as colunas da contestação: salva sem elas (o relatório usa a sugestão automática).
+        if (errNotas && /registro|contestar|motivo_sefaz|motivo_resumo|texto_descricao/.test(errNotas.message ?? "")) {
+          rows = notasRows.map(({ registro: _r, contestar: _c, motivo_sefaz: _m, motivo_resumo: _s, texto_descricao: _t, ...r }) => r);
+          ({ error: errNotas } = await supabase.from("ff_conferencia_notas").insert(rows));
+          if (!errNotas) toast.warning("Contestação salva sem as escolhas da equipe", { description: "Falta aplicar a atualização do banco (colunas da contestação)." });
+        }
         // Banco ainda sem a coluna itens_xml: salva sem os itens (o PDF sai sem a análise por NCM).
         if (errNotas && /itens_xml/.test(errNotas.message ?? "")) {
-          ({ error: errNotas } = await supabase.from("ff_conferencia_notas").insert(notasRows.map(({ itens_xml: _, ...r }) => r)));
+          ({ error: errNotas } = await supabase.from("ff_conferencia_notas").insert(rows.map(({ itens_xml: _, ...r }) => r)));
           if (!errNotas) toast.warning("Notas salvas sem os itens dos XMLs", { description: "Falta aplicar a atualização do banco (coluna itens_xml)." });
         }
         if (errNotas) {
@@ -1108,6 +1169,20 @@ function ResultadoView({ resultado, xmls = [] }: { resultado: ResultadoConferenc
         </div>
         </TooltipProvider>
       </div>
+      <RevisaoContestacao
+        notas={notasRevisao}
+        regimes={regimes}
+        dataRef={dataRef}
+        escolhas={escolhas}
+        travada={!!sessaoSalvaId}
+        onChange={(chave, mudanca) => {
+          setEscolhas((s) => {
+            const novo = { ...s };
+            if (mudanca) novo[chave] = mudanca; else delete novo[chave];
+            return novo;
+          });
+        }}
+      />
       <MemoriaDialog
         linha={linhaSelecionada}
         onClose={() => setLinhaSelecionada(null)}

@@ -25,7 +25,10 @@ export interface ItemAnalisado {
 export interface ItensGuardados {
   /** false = o sistema não conseguiu calcular a nota (ICMS calculado ficou zero). */
   calculada: boolean;
-  itens: Array<{ ncm: string; descricao: string; valor: number; icms: number | null }>;
+  itens: Array<{ ncm: string; descricao: string; valor: number; icms: number | null; cfop?: string | null }>;
+  /** ICMS-ST já retido pelo fornecedor na NF-e (vST) e desconto da nota (vDesc): base das sugestões de contestação. */
+  vST?: number;
+  vDesc?: number;
 }
 
 export interface LinhaNcm {
@@ -151,7 +154,10 @@ export function itensParaGuardar(xml: NotaXML | undefined, memoria: MemoriaCalcu
       descricao: (it.xProd ?? "").slice(0, 120),
       valor: centavos(it.vProdItem ?? 0),
       icms: temIcms ? centavos((icmsCalculado * porItem![i].bcItem) / bcTotal) : null,
+      cfop: it.entradaFiscal?.cfop ? String(it.entradaFiscal.cfop).replace(/\D/g, "") || null : null,
     })),
+    vST: centavos(xml?.vST ?? 0),
+    vDesc: centavos(xml?.vDesc ?? 0),
   };
 }
 
