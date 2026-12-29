@@ -43,7 +43,7 @@ export function AcervoPage({
   const [selecionada, setSelecionada] = useState<Fonte | null>(null);
   const vigentes = fontes.filter((f) => f.status === "VIGENTE").length;
   const comPdf = fontes.filter((f) => f.storage_path).length;
-  const totalTrechos = fontes.reduce((s, f) => s + (f.trechos_legais[0]?.count ?? 0), 0);
+  const totalTrechos = fontes.reduce((s, f) => s + (f.trechos_legais?.[0]?.count ?? 0), 0);
   const filtered = fontes.filter(
     (f) =>
       (categoria === "TODAS" || f.categoria === categoria) &&
@@ -172,7 +172,7 @@ export function AcervoPage({
                     </div>
                   )}
                 </TableCell>
-                <TableCell>{f.trechos_legais[0]?.count ?? 0}</TableCell>
+                <TableCell>{f.trechos_legais?.[0]?.count ?? 0}</TableCell>
                 <TableCell>
                   <p className="mb-2 text-xs text-muted-foreground">
                     {f.storage_path ? "Enviado" : "Pendente"}

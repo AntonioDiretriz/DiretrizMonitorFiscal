@@ -1,4 +1,5 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { ErroDaTela } from "./ErroDaTela";
 import { BookOpen, Building2, Calculator, DatabaseZap, History, ScrollText, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
@@ -15,6 +16,7 @@ const ABAS = [
 /** Navegação comum das telas Fiscal → Fronteira ICMS. */
 export function FronteiraLayout() {
   const { isAdmin } = useAuth();
+  const { pathname } = useLocation();
   const abas = isAdmin ? [...ABAS, { to: "/fiscal/fronteira/importar", label: "Importar", icon: DatabaseZap }] : ABAS;
   return (
     <div className="space-y-6">
@@ -34,7 +36,9 @@ export function FronteiraLayout() {
           </NavLink>
         ))}
       </nav>
-      <Outlet />
+      <ErroDaTela key={pathname}>
+        <Outlet />
+      </ErroDaTela>
     </div>
   );
 }

@@ -5,7 +5,7 @@ export const fontesQuery = queryOptions({
   queryFn: async () => {
     const { data, error } = await supabase
       .from("ff_fontes_legais")
-      .select("*, ff_trechos_legais(count)")
+      .select("*, trechos_legais:ff_trechos_legais(count)")
       .order("titulo");
     if (error) throw error;
     return data;
