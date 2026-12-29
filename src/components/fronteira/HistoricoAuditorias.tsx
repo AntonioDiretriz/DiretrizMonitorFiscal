@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Eye, FileText, Inbox, Loader2, Trash2 } from "lucide-react";
+import { Download, Eye, FileText, Inbox, Loader2, RotateCcw, Trash2 } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { apagarArquivos, ultimasApuracoes, type ArquivosAuditoria } from "@/lib/fronteira/auditoria-arquivos";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -30,6 +32,8 @@ interface SessaoHistoricoRow {
   status: string;
   total_casos: number;
   valor_recuperavel: number | null;
+  /** Extrato e XMLs guardados (auditorias salvas na Plataforma depois desta versão). */
+  arquivos?: { extrato?: unknown; notas?: unknown[] } | null;
   empresa: { id: string; razao_social: string; cnpj: string | null; inscricao_estadual: string | null } | null;
 }
 
@@ -135,22 +139,20 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
   const [sessaoExcluir, setSessaoExcluir] = useState<SessaoHistoricoRow | null>(null);
   const [excluindo, setExcluindo] = useState(false);
   const [gerandoPdf, setGerandoPdf] = useState<string | null>(null);
+  const [mostrarAnteriores, setMostrarAnteriores] = useState(false);
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["ff-historico-sessoes", empresaId ?? "todas"],
     queryFn: async (): Promise<SessaoHistoricoRow[]> => {
-      const buscar = (comVencimento: boolean) => {
-        let q = supabase
-          .from("ff_sessoes_auditoria")
-          .select(`id, created_at, periodo_fiscal, numero_extrato,${comVencimento ? " data_vencimento," : ""} status, total_casos, valor_recuperavel, empresa:empresas(id, razao_social, cnpj, inscricao_estadual)`)
-          .order("created_at", { ascending: false });
-        if (empresaId) q = q.eq("empresa_id", empresaId);
-        return q;
-      };
-      let { data, error } = await buscar(true);
-      // Banco ainda sem a coluna data_vencimento: segue sem ela.
-      if (error && /data_vencimento/.test(error.message ?? "")) ({ data, error } = await buscar(false));
+      // "*" traz as colunas opcionais (data_vencimento, arquivos) só quando já existem no banco.
+      let q = supabase
+        .from("ff_sessoes_auditoria")
+        .select("*, empresa:empresas(id, razao_social, cnpj, inscricao_estadual)")
+        .order("created_at", { ascending: false });
+      if (empresaId) q = q.eq("empresa_id", empresaId);
+      const { data, error } = await q;
       if (error) throw error;
       return (data ?? []) as unknown as SessaoHistoricoRow[];
     },
@@ -244,6 +246,7 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
         .delete()
         .eq("id", sessao.id);
       if (errSessao) throw errSessao;
+      await apagarArquivos(sessao.arquivos as Partial<ArquivosAuditoria> | null);
       toast.success("Auditoria excluída");
       setSessaoExcluir(null);
       await queryClient.invalidateQueries({ queryKey: ["ff-historico-sessoes"] });
@@ -255,10 +258,15 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
     }
   }
 
+  // Refazer a apuração gera uma auditoria nova: vale a última de cada empresa e período.
+  const ultimas = useMemo(() => ultimasApuracoes(data ?? []), [data]);
+  const anteriores = (data ?? []).length - ultimas.size;
+  const sessoes = (data ?? []).filter((s) => mostrarAnteriores || ultimas.has(s.id));
+
   if (isLoading) return <Skeleton className="h-40 w-full" />;
 
-  const sessoes = data ?? [];
-  if (sessoes.length === 0) {
+  const todas = data ?? [];
+  if (todas.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-border bg-card/50 p-10 text-center">
         <Inbox className="mx-auto h-8 w-8 text-muted-foreground" />
@@ -273,8 +281,19 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
   return (
     <>
       <div className="rounded-lg border border-border bg-card">
-        <div className="border-b border-border px-5 py-3">
-          <h3 className="text-sm font-semibold text-foreground">Auditorias salvas</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">Auditorias salvas</h3>
+            <p className="text-xs text-muted-foreground">
+              Vale a última apuração salva de cada empresa e período.
+            </p>
+          </div>
+          {anteriores > 0 && (
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <Switch checked={mostrarAnteriores} onCheckedChange={setMostrarAnteriores} />
+              Mostrar apurações anteriores ({anteriores})
+            </label>
+          )}
         </div>
         <div className="overflow-x-auto">
         <table className="w-full min-w-[640px] text-sm">
@@ -293,7 +312,10 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
             {sessoes.map((s) => (
               <tr
                 key={s.id}
-                className="border-b border-border/60 last:border-0 hover:bg-muted/30 cursor-pointer"
+                className={cn(
+                  "border-b border-border/60 last:border-0 hover:bg-muted/30 cursor-pointer",
+                  !ultimas.has(s.id) && "text-muted-foreground opacity-70",
+                )}
                 onClick={() => setSessaoAberta(s)}
               >
                 <td className="px-5 py-3 text-xs">{formatDateShort(s.created_at)}</td>
@@ -314,9 +336,21 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
                 >
                   {formatBRL(Number(s.valor_recuperavel ?? 0))}
                 </td>
-                <td className="px-5 py-3 text-xs">{s.status}</td>
+                <td className="px-5 py-3 text-xs">{ultimas.has(s.id) ? s.status : "SUBSTITUÍDA"}</td>
                 <td className="px-5 py-3 text-right">
                   <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                    {s.arquivos?.extrato && (s.arquivos.notas?.length ?? 0) > 0 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2"
+                        title="Reabrir para corrigir (carrega o extrato e os XMLs)"
+                        aria-label="Reabrir para corrigir"
+                        onClick={() => navigate(`/fiscal/fronteira?reprocessar=${s.id}`)}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                     <Button variant="ghost" size="sm" className="h-7 px-2" title="Ver notas" aria-label="Ver notas" onClick={() => setSessaoAberta(s)}>
                       <Eye className="h-3.5 w-3.5" />
                     </Button>

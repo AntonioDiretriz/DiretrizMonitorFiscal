@@ -14,6 +14,7 @@ import { sujeitoAntecipacaoPadrao } from "@/lib/fronteira/fiscal-pe/entrada-moto
 import { NovoPerfilDialog, type PerfilExistente } from "./NovoPerfilDialog";
 import { HistoricoPerfis, type PerfilHistorico } from "./HistoricoPerfis";
 import { MontadorasCard } from "./MontadorasCard";
+import { CopiarPerfilDialog } from "./CopiarPerfilDialog";
 import {
   FLAGS_BENEFICIOS,
   SISTEMATICAS,
@@ -105,14 +106,21 @@ function EmptyState({
           ? "Não há perfil vigente no momento. Configure um novo perfil para retomar a auditoria automatizada."
           : "Configure o perfil fiscal desta empresa para habilitar a auditoria automatizada do ICMS Fronteira."}
       </p>
-      <NovoPerfilDialog
-        empresaId={empresaId}
-        trigger={
-          <Button className="mt-6">
-            + Configurar perfil fiscal
-          </Button>
-        }
-      />
+      <div className="mt-6 flex flex-wrap justify-center gap-2">
+        <NovoPerfilDialog
+          empresaId={empresaId}
+          trigger={
+            <Button>
+              + Configurar perfil fiscal
+            </Button>
+          }
+        />
+        <CopiarPerfilDialog
+          empresaId={empresaId}
+          vigenteInicio={null}
+          trigger={<Button variant="outline">Copiar de outra empresa (ex.: matriz)</Button>}
+        />
+      </div>
     </div>
   );
 }
@@ -155,6 +163,7 @@ function PerfilVigenteCard({
           </p>
         </div>
         <div className="flex gap-2">
+          <CopiarPerfilDialog empresaId={empresaId} vigenteInicio={perfil.vigencia_inicio} />
           <NovoPerfilDialog
             empresaId={empresaId}
             perfilVigente={perfilParaEdicao}

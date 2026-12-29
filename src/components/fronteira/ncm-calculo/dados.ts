@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { db as supabase } from "@/lib/dp/db";
 import type { Json } from "@/integrations/supabase/types";
-import { agruparPorNcm, type ItemDaEmpresa, type VinculoLinha } from "@/lib/fronteira/empresa-ncm-calculo";
+import { agruparPorNcm, planejarCopia, type ItemDaEmpresa, type VinculoLinha } from "@/lib/fronteira/empresa-ncm-calculo";
 import type { LogicaDoItem, VinculoNcmCalculo } from "@/lib/fronteira/resolver-calculo-item";
 
 export const chaveVinculos = (empresaId: string) => ["empresa-ncm-calculo", empresaId] as const;
@@ -104,10 +104,14 @@ export function useEmpresas() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("empresas")
-        .select("id, razao_social")
+        .select("id, razao_social, cnpj, inscricao_estadual")
+        .eq("ativa", true)
         .order("razao_social");
       if (error) throw error;
-      return data ?? [];
+      // Só empresas com inscrição estadual entram no Fronteira.
+      return ((data ?? []) as Array<{ id: string; razao_social: string; cnpj: string | null; inscricao_estadual: string | null }>).filter(
+        (e) => (e.inscricao_estadual ?? "").replace(/\D/g, ""),
+      );
     },
   });
 }
@@ -199,4 +203,48 @@ export function useNcmsAClassificar(empresaId: string): number {
     () => agruparPorNcm(data, hoje).filter((g) => g.atual.status === "A_CLASSIFICAR").length,
     [data, hoje],
   );
+}
+
+/** Vínculos NCM → cálculo de uma empresa (todas as vigências). */
+export async function lerVinculos(empresaId: string): Promise<VinculoLinha[]> {
+  return (await todasAsLinhas((de, ate) =>
+    supabase.from("ff_empresa_ncm_calculo").select("*").eq("empresa_id", empresaId).order("id").range(de, ate),
+  )) as unknown as VinculoLinha[];
+}
+
+/**
+ * Copia para a empresa os NCMs em vigor de outra (classificados ou sem cobrança), sem
+ * sobrescrever os que ela já tem. Retorna quantos copiou e as falhas.
+ */
+export async function copiarVinculosDe(
+  empresaId: string,
+  origemId: string,
+): Promise<{ copiados: number; falhas: string[] }> {
+  const [origem, destino] = await Promise.all([lerVinculos(origemId), lerVinculos(empresaId)]);
+  const plano = planejarCopia(origem, destino, hojeISO()).filter((p) => p.acao !== "IGNORAR");
+  const falhas: string[] = [];
+  for (const p of plano) {
+    const o = p.origem;
+    const pendente = p.acao === "CLASSIFICAR_PENDENTE" ? (destino.find((d) => d.id === p.destinoId) ?? null) : null;
+    const { sugestao_logica_id: _s, ...parametros } = (o.parametros ?? {}) as Record<string, unknown>;
+    try {
+      await salvarClassificacao(
+        empresaId,
+        o.ncm,
+        o.descricao_produto ?? null,
+        pendente,
+        {
+          status: o.status === "SEM_COBRANCA" ? "SEM_COBRANCA" : "CLASSIFICADO",
+          logicaId: o.logica_calculo_id,
+          parametros,
+          fundamento: o.fundamento,
+          aPartirDe: o.vigencia_inicio,
+        },
+        "COPIA",
+      );
+    } catch (e) {
+      falhas.push(`${o.ncm}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { copiados: plano.length - falhas.length, falhas };
 }

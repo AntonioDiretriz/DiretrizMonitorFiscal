@@ -23,7 +23,8 @@ export default function FronteiraEmpresas() {
     queryFn: async () => {
       const { data, error } = await db.from("empresas").select("id, razao_social, cnpj, inscricao_estadual, uf").eq("ativa", true).order("razao_social");
       if (error) throw error;
-      return (data ?? []) as Empresa[];
+      // Só empresas com inscrição estadual entram no Fronteira (as demais não têm ICMS a conferir).
+      return ((data ?? []) as Empresa[]).filter((e) => (e.inscricao_estadual ?? "").replace(/\D/g, ""));
     },
   });
   const perfis = useQuery({
@@ -53,7 +54,7 @@ export default function FronteiraEmpresas() {
         <p className="text-xs font-medium uppercase tracking-wide text-primary">Fiscal · Fronteira</p>
         <h1 className="flex items-center gap-2 text-2xl font-bold"><Building2 className="h-6 w-6 text-primary" />Perfis fiscais</h1>
         <p className="max-w-2xl text-sm text-muted-foreground">
-          O cálculo oficial usa o perfil fiscal da empresa destinatária vigente na data da nota (regime, porte, CNAE, benefícios). Empresas sem perfil ficam com o cálculo pendente.
+          O cálculo oficial usa o perfil fiscal da empresa destinatária vigente na data da nota (regime, porte, CNAE, benefícios). Empresas sem perfil ficam com o cálculo pendente. Só aparecem aqui as empresas com inscrição estadual no cadastro.
         </p>
       </div>
 

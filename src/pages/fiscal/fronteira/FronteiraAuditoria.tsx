@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useAuth } from "@/contexts/AuthContext";
+import { baixarArquivos, guardarArquivos, type ArquivosAuditoria } from "@/lib/fronteira/auditoria-arquivos";
 import {
   FileText, FileArchive, Loader2, RotateCcw, CheckCircle2, AlertCircle, Search, Play, XCircle, Pencil, Download, Save, ShieldCheck,
 } from "lucide-react";
@@ -137,6 +140,46 @@ export default function FronteiraAuditoria() {
   // Extrato lido inteiro: registro de cada nota, número do extrato e vencimento vão para a contestação
   const [extrato, setExtrato] = useState<ExtratoSefaz | null>(null);
   const [lendoPDF, setLendoPDF] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const sessaoReprocessar = searchParams.get("reprocessar");
+  const [carregandoSessao, setCarregandoSessao] = useState(false);
+  const [autoProcessar, setAutoProcessar] = useState(false);
+
+  // Reabrir: baixa o extrato e os XMLs guardados de uma auditoria do histórico
+  useEffect(() => {
+    if (!sessaoReprocessar) return;
+    let cancelado = false;
+    (async () => {
+      setCarregandoSessao(true);
+      try {
+        const { data: ses, error } = await supabase
+          .from("ff_sessoes_auditoria")
+          .select("*")
+          .eq("id", sessaoReprocessar)
+          .single();
+        if (error || !ses) throw error ?? new Error("Auditoria não encontrada");
+        const arq = (ses as { arquivos?: ArquivosAuditoria | null }).arquivos;
+        if (!arq?.extrato || !arq.notas?.length) {
+          throw new Error("Esta auditoria não tem os arquivos guardados. Envie o extrato e os XMLs de novo.");
+        }
+        const { extrato: pdf, notas } = await baixarArquivos(arq);
+        if (cancelado) return;
+        setEmpresaId((ses as { empresa_id: string }).empresa_id);
+        setResultado(null);
+        setPdfFile(pdf);
+        setXmlFiles(notas);
+        setAutoProcessar(true);
+      } catch (e) {
+        if (!cancelado) toast.error("Não foi possível reabrir a auditoria", { description: getErrorMessage(e) });
+      } finally {
+        if (!cancelado) {
+          setCarregandoSessao(false);
+          setSearchParams({}, { replace: true });
+        }
+      }
+    })();
+    return () => { cancelado = true; };
+  }, [sessaoReprocessar, setSearchParams]);
 
   useEffect(() => {
     (async () => {
@@ -146,7 +189,8 @@ export default function FronteiraAuditoria() {
         .eq("ativa", true)
         .order("razao_social");
       if (error) toast.error("Erro ao carregar empresas", { description: error.message });
-      setEmpresas((data ?? []) as EmpresaCad[]);
+      // Só empresas com inscrição estadual fazem auditoria de Fronteira.
+      setEmpresas(((data ?? []) as EmpresaCad[]).filter((e) => soDigitos(e.inscricao_estadual)));
       setCarregandoEmpresas(false);
     })();
   }, []);
@@ -209,6 +253,14 @@ export default function FronteiraAuditoria() {
   }, [xmlsParsed, sefazChaves]);
 
   const podeProcessar = !!empresa && !!pdfFile && xmlFiles.length > 0 && !lendoPDF;
+
+  useEffect(() => {
+    if (autoProcessar && podeProcessar && !validandoXml && sefazChaves && !processando) {
+      setAutoProcessar(false);
+      void processarAgora();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoProcessar, podeProcessar, validandoXml, sefazChaves, processando]);
 
   async function processarAgora() {
     if (!pdfFile || !empresa) return;
@@ -384,6 +436,12 @@ export default function FronteiraAuditoria() {
         </div>
       )}
 
+      {carregandoSessao && (
+        <div className="mt-4 flex items-center gap-2 rounded-lg border bg-card p-4 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Carregando o extrato e os XMLs da auditoria salva…
+        </div>
+      )}
+
       {processando && (
         <div className="mt-6 flex items-center justify-center gap-2 rounded-lg border bg-card p-6 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -399,6 +457,8 @@ export default function FronteiraAuditoria() {
           calculo={calculo}
           xmls={xmlsParsed}
           extrato={extrato}
+          pdfFile={pdfFile}
+          xmlFiles={xmlFiles}
           onClassificado={processarAgora}
         />
       )}
@@ -510,11 +570,16 @@ function ResultadoView({
   calculo,
   xmls,
   extrato,
+  pdfFile,
+  xmlFiles,
   onClassificado,
 }: {
   calculo: CalculoDasNotas | null;
   xmls: NotaXML[];
   extrato: ExtratoSefaz | null;
+  /** Arquivos enviados: ficam guardados com a auditoria para reabrir depois. */
+  pdfFile: File | null;
+  xmlFiles: File[];
   resultado: ResultadoConferencia;
   /** Empresa escolhida na auditoria: é nela que a conferência é salva no histórico. */
   empresa: EmpresaCad | null;
@@ -524,6 +589,7 @@ function ResultadoView({
 }) {
   const [linhaSelecionada, setLinhaSelecionada] = useState<LinhaConferencia | null>(null);
   const [linhaEdicao, setLinhaEdicao] = useState<LinhaConferencia | null>(null);
+  const { ownerUserId } = useAuth();
 
   const isUsoConsumo = resultado.notasConferidas.some(
     (l) => l.memoria?.formulaCodigo === "USO_E_CONSUMO",
@@ -773,7 +839,22 @@ function ResultadoView({
       const { data: userData } = await supabase.auth.getUser();
       const periodoFmt = normalizarPeriodoFiscal(periodo) ?? "00/0000";
 
+      // Guarda o extrato e os XMLs para poder reabrir e corrigir depois.
+      const sessaoId = crypto.randomUUID();
+      let arquivos: ArquivosAuditoria | null = null;
+      if (pdfFile && xmlFiles.length > 0 && ownerUserId) {
+        try {
+          arquivos = await guardarArquivos(ownerUserId, sessaoId, pdfFile, xmlFiles);
+        } catch (e) {
+          toast.warning("Arquivos não guardados", {
+            description: `A auditoria será salva, mas não poderá ser reaberta. ${getErrorMessage(e)}`,
+          });
+        }
+      }
+
       const sessaoRow: Record<string, unknown> = {
+          id: sessaoId,
+          ...(arquivos ? { arquivos } : {}),
           numero_extrato: extrato?.numeroExtrato || null,
           data_vencimento: dataISO(extrato?.dataVencimento),
           empresa_id: empresaId,
@@ -790,10 +871,21 @@ function ResultadoView({
           created_by: userData.user?.id ?? null,
       };
       const inserirSessao = (row: Record<string, unknown>) => supabase.from("ff_sessoes_auditoria").insert(row).select("id").single();
-      let { data: sessao, error: errSes } = await inserirSessao(sessaoRow);
+      let row = sessaoRow;
+      let { data: sessao, error: errSes } = await inserirSessao(row);
+      // Banco ainda sem a coluna arquivos: salva sem ela (não dá para reabrir depois).
+      if (errSes && /arquivos/.test(errSes.message ?? "")) {
+        const { arquivos: _a, ...semArquivos } = row;
+        row = semArquivos;
+        ({ data: sessao, error: errSes } = await inserirSessao(row));
+        if (!errSes)
+          toast.warning("Auditoria salva sem os arquivos", {
+            description: "Falta rodar no Supabase o SQL 20261229_fronteira_reabrir_auditoria.sql.",
+          });
+      }
       // Banco ainda sem a coluna data_vencimento: salva sem ela.
       if (errSes && /data_vencimento/.test(errSes.message ?? "")) {
-        const { data_vencimento: _, ...semVencimento } = sessaoRow;
+        const { data_vencimento: _, ...semVencimento } = row;
         ({ data: sessao, error: errSes } = await inserirSessao(semVencimento));
       }
       if (errSes || !sessao) throw errSes ?? new Error("Falha ao criar sessão");
@@ -850,7 +942,9 @@ function ResultadoView({
       }
 
       setSessaoSalvaId(sessao.id);
-      toast.success("Auditoria salva no histórico");
+      toast.success("Auditoria salva no histórico", {
+        description: "Se o período já tinha apuração, esta passa a valer no lugar da anterior.",
+      });
     } catch (e) {
       const msg = getErrorMessage(e);
       console.error("Erro ao salvar histórico", e);
