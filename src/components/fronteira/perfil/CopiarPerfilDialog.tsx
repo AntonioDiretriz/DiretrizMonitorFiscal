@@ -15,7 +15,7 @@ import { formatCNPJ } from "@/lib/fronteira/format";
 import {
   erroDaCopia, mesmoGrupo, ordenarOrigens, perfilCopiado, vespera, type PerfilOrigem,
 } from "@/lib/fronteira/copiar-perfil";
-import { chaveVinculos, copiarVinculosDe, useEmpresas } from "../ncm-calculo/dados";
+import { chaveVinculos, classificarNcmsAutomatico, copiarVinculosDe, useEmpresas } from "../ncm-calculo/dados";
 
 /**
  * Copia o perfil fiscal vigente de outra empresa (com as montadoras) e, se marcado, os NCMs e
@@ -96,6 +96,12 @@ export function CopiarPerfilDialog({
         if (copiados > 0) toast.success(`${copiados} NCM(s) copiados`);
         if (falhas.length > 0)
           toast.error(`${falhas.length} NCM(s) não foram copiados`, { description: falhas.slice(0, 8).join("\n") });
+      }
+      // O que ainda ficou pendente recebe o cálculo das empresas do mesmo regime.
+      const automaticos = await classificarNcmsAutomatico(empresaId);
+      if (automaticos > 0) {
+        await qc.invalidateQueries({ queryKey: chaveVinculos(empresaId) });
+        toast.info(`${automaticos} NCM(s) classificado(s) automaticamente`);
       }
       setOpen(false);
       setOrigemId("");

@@ -47,6 +47,7 @@ import { sujeitoAntecipacaoPadrao } from "@/lib/fronteira/fiscal-pe/entrada-moto
 import { db as supabase } from "@/lib/dp/db";
 type Json = unknown;
 import { useAuth } from "@/contexts/AuthContext";
+import { chaveVinculos, classificarNcmsAutomatico } from "../ncm-calculo/dados";
 import {
   CALCULO_POR_OPCOES,
   DESTINACOES_PADRAO,
@@ -319,6 +320,14 @@ export function NovoPerfilDialog({ empresaId, perfilVigente, trigger }: NovoPerf
       if (errIns) throw errIns;
 
       toast.success("Perfil fiscal atualizado");
+      // Com o regime definido, os NCMs pendentes recebem o cálculo das empresas do mesmo regime.
+      const automaticos = await classificarNcmsAutomatico(empresaId);
+      if (automaticos > 0) {
+        toast.info(`${automaticos} NCM(s) classificado(s) automaticamente`, {
+          description: 'Revise na aba "NCMs e cálculo".',
+        });
+        await queryClient.invalidateQueries({ queryKey: chaveVinculos(empresaId) });
+      }
       await queryClient.invalidateQueries({ queryKey: ["perfis-fiscais", empresaId] });
       await queryClient.invalidateQueries({ queryKey: ["perfil-fiscal", empresaId] });
       setOpen(false);

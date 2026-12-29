@@ -280,6 +280,11 @@ export default function FronteiraAuditoria() {
           description: `IE do extrato: ${r.empresa.ie} · IE de ${empresa.razao_social}: ${empresa.inscricao_estadual}.`,
         });
       }
+      if (calculo.ncmsAutomaticos > 0) {
+        toast.info(`${calculo.ncmsAutomaticos} NCM(s) classificado(s) automaticamente`, {
+          description: 'Pelo cálculo usado nas empresas do mesmo regime. Revise na aba "NCMs e cálculo" da empresa.',
+        });
+      }
       if (calculo.ncmsAClassificar > 0) {
         toast.warning(`${calculo.ncmsAClassificar} NCM(s) novo(s) aguardam classificação`, {
           description:

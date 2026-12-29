@@ -248,3 +248,17 @@ export async function copiarVinculosDe(
   }
   return { copiados: plano.length - falhas.length, falhas };
 }
+
+/**
+ * Classifica os NCMs "A classificar" da empresa com o cálculo que as empresas do mesmo regime
+ * usam (função ff_classificar_ncms_automatico). Retorna quantos classificou; 0 se o banco
+ * ainda não tem a função.
+ */
+export async function classificarNcmsAutomatico(empresaId: string): Promise<number> {
+  const { data, error } = await supabase.rpc("ff_classificar_ncms_automatico", { p_empresa_id: empresaId });
+  if (error) {
+    console.error("Classificação automática dos NCMs", error);
+    return 0;
+  }
+  return Number(data ?? 0);
+}

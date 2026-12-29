@@ -33,6 +33,7 @@ import {
 } from "./resolver-calculo-item";
 import {
   aliquotaInterestadualItem,
+  origemDaAliquotaInterestadual,
   type ContextoEntrada,
   type PerfilEntrada,
 } from "./fiscal-pe/entrada-motor";
@@ -242,6 +243,11 @@ export function calcularNotaPorItem(
       const avisos: string[] = [];
       try {
         const aliqInterest = aliquotaInterestadualItem(ef, nota.ufEmitente);
+        trace.push({
+          passo: "Alíquota interestadual",
+          detalhe: `${aliqInterest}% (${origemDaAliquotaInterestadual(ef, nota.ufEmitente)})`,
+          valor: aliqInterest,
+        });
         // Alíquota interna informada no vínculo do NCM; sem ela, a regra geral (tabela + FECP).
         const aliqVinculo = Number(d.parametros.aliquota_interna);
         const aliqInterna =

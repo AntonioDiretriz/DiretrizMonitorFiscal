@@ -103,6 +103,8 @@ export interface CalculoDasNotas {
   contextos: Record<string, ContextoDaNota>;
   /** NCMs novos registrados como "A classificar" na empresa. */
   ncmsAClassificar: number;
+  /** NCMs classificados automaticamente pelo cálculo das empresas do mesmo regime. */
+  ncmsAutomaticos: number;
 }
 
 /**
@@ -160,5 +162,18 @@ export async function carregarCalculoDasNotas(
     ncmsAClassificar = Number(novos ?? 0);
   }
 
-  return { dados: await carregarDadosCalculo([empresa.id]), contextos, ncmsAClassificar };
+  // NCMs pendentes recebem o cálculo das empresas do mesmo regime (complementar: falha não impede).
+  let ncmsAutomaticos = 0;
+  if (opcoes.registrarNcms !== false) {
+    const { data: auto, error } = await db.rpc("ff_classificar_ncms_automatico", { p_empresa_id: empresa.id });
+    if (error) console.error("Classificação automática dos NCMs", error);
+    else ncmsAutomaticos = Number(auto ?? 0);
+  }
+
+  return {
+    dados: await carregarDadosCalculo([empresa.id]),
+    contextos,
+    ncmsAClassificar: Math.max(0, ncmsAClassificar - ncmsAutomaticos),
+    ncmsAutomaticos,
+  };
 }

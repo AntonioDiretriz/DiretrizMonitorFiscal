@@ -9,7 +9,11 @@ const ctx: ContextoEntrada = { data_referencia: "2026-10-01", uf_origem: "SP", p
 const xml = (data = "<dhEmi>2026-10-01T09:00:00-03:00</dhEmi>", origem = "0", uf = "SP") => `<NFe><infNFe Id="NFe123"><ide><nNF>1</nNF>${data}</ide><emit><CNPJ>1</CNPJ><enderEmit><UF>${uf}</UF></enderEmit></emit><dest><CNPJ>2</CNPJ></dest><det nItem="1"><prod><NCM>85071010</NCM><CFOP>2556</CFOP><vProd>1000</vProd><qCom>1</qCom></prod><imposto><ICMS><ICMS00><orig>${origem}</orig><CST>00</CST><pICMS>12</pICMS><vICMS>120</vICMS></ICMS00></ICMS></imposto></det><total><ICMSTot><vProd>1000</vProd><vICMS>120</vICMS></ICMSTot></total></infNFe></NFe>`;
 
 describe("entrada compartilhada do motor oficial", () => {
-  it.each([1, 2, 3, 8])("origem %s usa 4%%", origem => expect(aliquotaInterestadualItem({ ...item, origem_mercadoria: origem }, "SP")).toBe(4));
+  it.each([1, 2, 3, 8])("origem %s sem alíquota na nota usa 4%%", origem => expect(aliquotaInterestadualItem({ ...item, aliquota_icms_origem: 0, origem_mercadoria: origem }, "SP")).toBe(4));
+  it("a alíquota informada na nota vale antes da origem e da região", () => {
+    expect(aliquotaInterestadualItem({ ...item, aliquota_icms_origem: 4, origem_mercadoria: 0 }, "SP")).toBe(4);
+    expect(aliquotaInterestadualItem({ ...item, aliquota_icms_origem: 12, origem_mercadoria: 1 }, "SP")).toBe(12);
+  });
   it("CSOSN 102 não é origem importada", () => expect(aliquotaInterestadualItem({ ...item, aliquota_icms_origem: 0, cst_csosn: "102" }, "SP")).toBe(7));
   it("sem destaque usa UF", () => {
     expect(aliquotaInterestadualItem({ ...item, aliquota_icms_origem: 0 }, "BA")).toBe(12);

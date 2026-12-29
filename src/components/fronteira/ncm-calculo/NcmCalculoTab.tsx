@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { lerMvaPorOrigem, resumoMvaPorOrigem } from "@/lib/fronteira/mva-origem";
-import { Lightbulb, ListChecks, Plus, Search } from "lucide-react";
+import { Lightbulb, ListChecks, Loader2, Plus, Search, Wand2 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -54,6 +56,7 @@ import {
   useLogicas,
   useVinculos,
   useVinculosOutrasEmpresas,
+  classificarNcmsAutomatico,
 } from "./dados";
 
 const CLASSE_STATUS: Record<StatusVinculoNcm, string> = {
@@ -91,6 +94,23 @@ export function NcmCalculoTab({ empresaId }: { empresaId: string }) {
   const { data: itens = [] } = useItensDaEmpresa(empresaId);
   const hoje = hojeISO();
   const grupos = useMemo(() => agruparPorNcm(vinculos, hoje), [vinculos, hoje]);
+  const qc = useQueryClient();
+  const [classificandoAuto, setClassificandoAuto] = useState(false);
+
+  async function classificarAuto() {
+    setClassificandoAuto(true);
+    try {
+      const n = await classificarNcmsAutomatico(empresaId);
+      await qc.invalidateQueries({ queryKey: chaveVinculos(empresaId) });
+      if (n > 0) toast.success(`${n} NCM(s) classificado(s) automaticamente`, { description: "Revise os marcados como “automático”." });
+      else
+        toast.info("Nenhum NCM pendente pôde ser classificado", {
+          description: "Nenhuma empresa do mesmo regime tem cálculo para esses NCMs, ou a empresa ainda não tem perfil fiscal.",
+        });
+    } finally {
+      setClassificandoAuto(false);
+    }
+  }
   const ncms = useMemo(() => grupos.map((g) => g.ncm), [grupos]);
   const { data: outras = [] } = useVinculosOutrasEmpresas(empresaId, ncms);
   const sugestoes = useMemo(() => sugestoesPorNcm(outras, logicas), [outras, logicas]);
@@ -180,6 +200,12 @@ export function NcmCalculoTab({ empresaId }: { empresaId: string }) {
               <Button size="sm" onClick={() => setLoteAberto(true)}>
                 <ListChecks className="mr-1.5 h-4 w-4" />
                 Classificar {selecionados.size} selecionado(s)
+              </Button>
+            )}
+            {vinculos.some((v) => v.status === "A_CLASSIFICAR") && (
+              <Button size="sm" variant="outline" disabled={classificandoAuto} onClick={() => void classificarAuto()}>
+                {classificandoAuto ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Wand2 className="mr-1.5 h-4 w-4" />}
+                Classificar pendentes automaticamente
               </Button>
             )}
             <CopiarDeEmpresaDialog empresaId={empresaId} destino={vinculos} logicas={logicas} />
@@ -283,6 +309,14 @@ export function NcmCalculoTab({ empresaId }: { empresaId: string }) {
                       >
                         {STATUS_VINCULO[v.status as StatusVinculoNcm] ?? v.status}
                       </span>
+                      {v.status !== "A_CLASSIFICAR" && v.origem === "AUTOMATICO" && (
+                        <span
+                          className="ml-1 rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                          title="Classificado automaticamente pelo cálculo das empresas do mesmo regime: revise"
+                        >
+                          automático
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs">
                       {nomeLogica(v.logica_calculo_id) || (sugestao ? "" : "—")}

@@ -55,12 +55,22 @@ export function aliquotaInterestadualPadrao(ufOrigem: string): number {
   if (["AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "PA", "PB", "PI", "RN", "RO", "RR", "SE", "TO"].includes(uf)) return 12;
   throw new Error("Não foi possível determinar a alíquota interestadual: informe a UF de origem ou a origem da mercadoria no XML");
 }
+/**
+ * Alíquota interestadual do item: a informada na nota; sem ela, 4% se a mercadoria é importada
+ * (Res. Senado 13/2012); sem as duas, pela região da UF de origem (7% ou 12%).
+ */
 export function aliquotaInterestadualItem(item: ItemEntrada, ufOrigem: string): number {
+  if (Number(item.aliquota_icms_origem) > 0) return Number(item.aliquota_icms_origem);
   // orig é distinto de CST/CSOSN: CSOSN 102 não significa origem 1.
   const origem = item.origem_mercadoria ?? (/^\d{3}$/.test(item.cst_csosn ?? "") && !["101", "102", "103", "201", "202", "203", "300", "400", "500", "900"].includes(item.cst_csosn ?? "") ? item.cst_csosn?.[0] : undefined);
   if (["1", "2", "3", "8"].includes(String(origem))) return 4;
-  if (Number(item.aliquota_icms_origem) > 0) return Number(item.aliquota_icms_origem);
   return aliquotaInterestadualPadrao(ufOrigem);
+}
+/** De onde veio a alíquota interestadual do item (para a memória de cálculo). */
+export function origemDaAliquotaInterestadual(item: ItemEntrada, ufOrigem: string): string {
+  if (Number(item.aliquota_icms_origem) > 0) return "informada na nota";
+  if (aliquotaInterestadualItem(item, ufOrigem) === 4) return "mercadoria importada";
+  return `pela região (origem ${ufOrigem.trim().toUpperCase()})`;
 }
 export function aliquotaInternaItem(ncm: string | null | undefined, ctx: ContextoEntrada): number {
   const limpo = (ncm ?? "").replace(/\D/g, "");
