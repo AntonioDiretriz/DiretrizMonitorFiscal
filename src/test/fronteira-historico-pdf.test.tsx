@@ -96,7 +96,7 @@ it("baixa o relatório em PDF com todas as notas, inclusive acima de 1000", asyn
     arquivo = this.download;
   });
   fireEvent.click(await screen.findByLabelText("Baixar relatório de contestação (PDF)"));
-  await waitFor(() => expect(arquivo).toMatch(/^contestacao_icms_fronteira_EMPRESA_TESTE_11-2026_.*\.pdf$/), { timeout: 8000 });
+  await waitFor(() => expect(arquivo).toMatch(/^relatorio_icms_fronteira_EMPRESA_TESTE_11-2026_.*\.pdf$/), { timeout: 8000 });
   expect(criarUrl.mock.calls[0]![0].type).toBe("application/pdf");
   expect(ranges).toEqual([[0, 999], [1000, 1999]]);
   expect(consultas.some((c) => c.includes("itens_xml") && c.includes("texto_descricao"))).toBe(true);

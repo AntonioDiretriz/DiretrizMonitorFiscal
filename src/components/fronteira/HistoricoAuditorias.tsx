@@ -16,7 +16,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { db as supabase } from "@/lib/dp/db";
 import { formatBRL, formatCNPJ, formatDateShort, formatPeriodoFiscal } from "@/lib/fronteira/format";
 import { exportarConferenciaXLSX } from "@/lib/fronteira/exportar";
-import { fimDoPeriodo, type ItensGuardados, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
+import { fimDoPeriodo, insightsDasNotas, type ItensGuardados, type RegimeNcm } from "@/lib/fronteira/insights-ncm";
 import type { NotaRelatorio } from "@/lib/fronteira/relatorio-conferencia-pdf";
 import { montarContestacao, type NotaContestacao } from "@/lib/fronteira/contestacao";
 import { gerarContestacaoPDF } from "@/lib/fronteira/relatorio-contestacao-pdf";
@@ -126,7 +126,7 @@ const nomeArquivo = (razao: string, periodo: string) => {
   const empresa = razao.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
   const d = new Date();
   const p2 = (v: number) => String(v).padStart(2, "0");
-  return `contestacao_icms_fronteira_${empresa || "empresa"}_${periodo.replace("/", "-")}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`;
+  return `relatorio_icms_fronteira_${empresa || "empresa"}_${periodo.replace("/", "-")}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`;
 };
 
 /**
@@ -180,6 +180,9 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
         }),
       ]);
       const relatorio = montarContestacao(linhas.map(paraContestacao), regimes, fimDoPeriodo(sessao.periodo_fiscal));
+      // Relatório completo: resumo, quanto pagar e contestar, NCMs, conferência das notas e notas a contestar.
+      const notasAnalise = linhas.map(paraRelatorio);
+      const analise = { notas: notasAnalise, ncms: insightsDasNotas(notasAnalise, regimes, sessao.periodo_fiscal) };
       const bytes = await gerarContestacaoPDF(
         relatorio,
         {
@@ -191,6 +194,7 @@ export function HistoricoAuditorias({ empresaId }: { empresaId?: string }) {
           dataVencimento: sessao.data_vencimento ?? null,
         },
         new Uint8Array(logo),
+        analise,
       );
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
       if (aba) {
